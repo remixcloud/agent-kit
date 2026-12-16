@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli", "crates/mcp"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/remixcloud/agent-kit"
+rust-version = "1.90"
+
+[workspace.dependencies]
+remix-core = { path = "crates/core" }
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+clap = { version = "4.6", features = ["derive", "env"] }
+crossterm = "0.29"
+futures = "0.3"
+http = "1"
+hmac = "0.12"
+parking_lot = "0.12"
+rand = "0.9"
+ratatui = "0.30"
+rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "base64"] }
+reqwest = { version = "0.13", features = ["json", "query", "form"] }
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_norway = "0.9"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "sync", "io-util", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

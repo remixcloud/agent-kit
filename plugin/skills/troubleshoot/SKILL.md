@@ -1,0 +1,95 @@
+---
+name: troubleshoot
+description: Find out why something on RemixCloud is not working and what to do next. Covers an app that is not Ready, a deploy from git that did not apply, a change refused for the quota or a limit, a server that is stuck or needs a restart, a domain that is not proven, and when to write to RemixCloud support. Use when the person says something is down, broken, slow, stuck, refused or "not working" on RemixCloud.
+---
+
+# Troubleshoot
+
+Work from what the tools say, not from guesses. Tell the person what you see
+in plain words as you go, and never print a secret value while you look.
+
+## Start here
+
+1. `list_apps`: which apps are not Ready?
+2. `get_app <kind>/<name>` for each: read its **conditions**. Each has a
+   status and a message in words. The message usually says what is wrong.
+3. If the app came from the repo, `deploy_status`: did the last commit
+   deploy, or is there an error?
+
+## An app is not Ready
+
+| What you see | What it means | What to do |
+|---|---|---|
+| A new app, created minutes ago | It is still starting. A database or a disk can take a few minutes; a disk copies its image first | Wait, then check again. Tell the person it is on its way |
+| A disk whose `WorkloadsReady` condition is False, with a message about an import or a download | The disk is still filling from its image, or its image address (`source.http`) is wrong | If the message names an error such as "not found", the address is wrong. A disk's source cannot change: make a new disk with the right address, and delete the wrong one with the person's yes |
+| A condition that names a setting as invalid | RemixCloud refused a setting | Fix the setting. Run `plan_app` first: it shows the same refusal without changing anything |
+| A message saying a field is immutable | Some settings are fixed when the app is made, such as a disk's source | Keep the old value, or make a new app and move the data |
+| A server that is Ready but does not answer | The software inside the server, its firewall, or a port not listed in `externalPorts` | Check `externalPorts` in `get_app`. Inside the server is the person's own software; help them read its logs over SSH |
+| It was Ready and stopped being Ready | Something changed or failed | Check `deploy_status` and the recent commits for a change. If nothing changed on their side, write to support |
+
+## A deploy from git did not apply
+
+Call `deploy_status`:
+
+- **The last deployed commit is older than their push.** Check that the push
+  went to the connected branch and that the files are in the connected
+  folder. A deploy usually follows within a minute or two.
+- **An error about a file.** It names the file. Typical causes: a typo in the
+  YAML, two files with the same kind and name, a missing `apiVersion`, a
+  setting RemixCloud refuses (run `plan_app` with that file's settings to see
+  why), or an encrypted value made with another key (encrypt again with the
+  key `deploy_status` gives).
+- **The repo shows as disconnected.** RemixCloud's access was removed on
+  GitHub (the RemixCloud GitHub App was uninstalled or lost the repo), or the
+  repo moved. Apps keep running, and the encryption key stays the same. Give
+  the person the link from `connect_repo` to connect it again.
+
+Fix the file in a new commit or pull request. Never force-push to undo.
+
+## A change is refused for the quota or a limit
+
+`plan_app` says when the tenant's quota or a limit would be passed. `usage`
+shows the month so far against the limits. Offer the person:
+
+- a smaller size;
+- removing an app they no longer need (typed delete, with their yes);
+- a higher limit: an admin of their organization asks support.
+
+## A server needs a restart
+
+A change that needs a restart, such as a new size, restarts the server by
+itself when it applies. If a server hangs, or the person asks:
+
+1. Tell them it will be offline for a short while, and ask.
+2. `power_server restart <name>`.
+3. `get_app` until it is Ready again.
+
+If a stopped server should run, `power_server start <name>`. A repo server
+whose file says `runStrategy: Halted` stays off until the file changes.
+
+## A domain does not work
+
+See the `domains` skill. In short: `list_domains` shows whether it is proven
+and the records to set; compare them with what the person set, name by name.
+
+## Rights
+
+A refusal that says the person may not do something means their role does
+not allow it. `whoami` shows the role and `list_people` shows the admins of
+their organization, who can change roles.
+
+## When to write to support
+
+Write to **hello@remixcloud.com** (any day; the first reply comes within
+one business day) when:
+
+- an app stays not Ready and its conditions point to nothing the person
+  controls;
+- an app was Ready and broke with no change on their side;
+- a deploy keeps failing with an error you cannot trace to a file;
+- they need data back from a backup, or a higher limit;
+- anything about a bill looks wrong.
+
+Help the person write the email: their organization, the app's kind and
+name, what they expected, what happened and when, and the condition messages
+from `get_app`. Never put a password, token or key in the email.

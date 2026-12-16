@@ -1,0 +1,45 @@
+[package]
+name = "remix"
+description = "The RemixCloud CLI: commands for people and agents, a live screen and a local MCP server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+remix-core = { workspace = true, features = ["mcp"] }
+anyhow.workspace = true
+base64.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+directories = "6"
+futures.workspace = true
+http.workspace = true
+open = "5"
+parking_lot.workspace = true
+ratatui = { workspace = true, features = ["crossterm_0_29"] }
+reqwest.workspace = true
+rmcp = { workspace = true, features = ["server", "transport-io"] }
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+# The system keychain, only where it builds without system libraries.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6", features = ["windows-native"] }
+
+[dev-dependencies]
+axum.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["full"] }
+
+[lints]
+workspace = true

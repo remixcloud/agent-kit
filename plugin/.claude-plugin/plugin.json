@@ -1,0 +1,24 @@
+{
+  "name": "remixcloud",
+  "version": "0.1.0",
+  "description": "Run your RemixCloud apps from Claude Code: servers, databases, buckets, domains and deploys from git, with prices shown before anything is spent.",
+  "author": {
+    "name": "RemixCloud",
+    "url": "https://remixcloud.com"
+  },
+  "homepage": "https://remixcloud.com",
+  "privacyPolicyUrl": "https://remixcloud.com/legal/privacy",
+  "repository": "https://github.com/remixcloud/agent-kit",
+  "license": "Apache-2.0",
+  "keywords": [
+    "remixcloud",
+    "hosting",
+    "cloud",
+    "deploy",
+    "gitops",
+    "database",
+    "servers",
+    "domains",
+    "mcp"
+  ]
+}

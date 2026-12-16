@@ -1,0 +1,7 @@
+# Read by BuildKit for crates/mcp/Dockerfile; the context is agent-kit/.
+**/target
+.git
+docs
+plugin
+prompts
+public

@@ -1,0 +1,15 @@
+{
+  "name": "remixcloud",
+  "description": "The RemixCloud agent kit: let your AI agent run your RemixCloud apps, with prices shown before anything is spent.",
+  "owner": {
+    "name": "RemixCloud",
+    "url": "https://remixcloud.com"
+  },
+  "plugins": [
+    {
+      "name": "remixcloud",
+      "source": "./plugin",
+      "description": "Run your RemixCloud apps from Claude Code: servers, databases, buckets, domains and deploys from git, with prices shown before anything is spent."
+    }
+  ]
+}

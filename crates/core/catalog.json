@@ -1,0 +1,15 @@
+{
+  "rates": {
+    "vcpuMonth": 10,
+    "memoryGbMonth": 5,
+    "diskGbMonth": 1
+  },
+  "clusterMonth": 100,
+  "registryMonth": 30,
+  "bucket": {
+    "price": 2,
+    "gb": 100
+  },
+  "websiteMonth": 5,
+  "websiteGb": 2
+}
