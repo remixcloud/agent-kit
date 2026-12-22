@@ -1,10 +1,19 @@
-//! Who is signed in, read from the access token's claims.
+//! Who is signed in, read from the access token's claims, and whether the kit serves them.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
+
+/// The realm role RemixCloud gives each account it makes, and no other account.
+pub const CUSTOMER_ROLE: &str = "remixcloud-customer";
+
+/// What the kit answers any other account. It names only where to sign in instead.
+pub const REFUSAL: &str = "This account can't be used with agents. Sign in with the account you use at app.remixcloud.com.";
+
+/// The start of every group of a customer's tenant.
+const CUSTOMERS_PREFIX: &str = "tenant-customers-";
 
 /// The claims the toolkit reads from a Keycloak access token.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -20,7 +29,115 @@ pub struct Claims {
     #[serde(default)]
     pub groups: Vec<String>,
     #[serde(default)]
+    pub realm_access: RealmAccess,
+    #[serde(default)]
     pub exp: u64,
+}
+
+/// The realm roles a token names.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RealmAccess {
+    #[serde(default)]
+    pub roles: Vec<String>,
+}
+
+/// Why the kit refuses an account. The person reads only [`REFUSAL`]; the reason is for logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Rejection {
+    /// The username is not `rc-` and a UUID, the only kind RemixCloud gives.
+    #[error("{}", REFUSAL)]
+    Username,
+    /// The account lacks the role RemixCloud gives its accounts.
+    #[error("{}", REFUSAL)]
+    Role,
+    /// The account is in a group other than those of a customer's own tenants.
+    #[error("{}", REFUSAL)]
+    Group,
+}
+
+/// The claims of an account RemixCloud made, the only kind the kit serves.
+///
+/// Only [`Customer::check`] makes one, so holding a `Customer` means the claims passed:
+/// a username of `rc-` and a UUID, the role [`CUSTOMER_ROLE`], and only groups of tenants
+/// under customers, never one of the parent tenant's own. The server checks verified claims;
+/// the CLI checks its own sign-in's claims without the signature, as a guard on the client.
+#[derive(Debug, Clone)]
+pub struct Customer(Claims);
+
+impl Customer {
+    /// The customer behind these claims, or why the kit refuses the account.
+    pub fn check(claims: Claims) -> Result<Self, Rejection> {
+        match find_rejection(&claims) {
+            Some(rejection) => Err(rejection),
+            None => Ok(Self(claims)),
+        }
+    }
+
+    /// The claims that passed the check.
+    pub fn claims(&self) -> &Claims {
+        &self.0
+    }
+}
+
+/// What makes the kit refuse an account, or nothing for a customer.
+fn find_rejection(claims: &Claims) -> Option<Rejection> {
+    if !is_customer_name(&claims.preferred_username) {
+        return Some(Rejection::Username);
+    }
+    if !claims
+        .realm_access
+        .roles
+        .iter()
+        .any(|role| role == CUSTOMER_ROLE)
+    {
+        return Some(Rejection::Role);
+    }
+    if !claims.groups.iter().all(|group| is_customer_group(group)) {
+        return Some(Rejection::Group);
+    }
+    None
+}
+
+/// True for `rc-` and a UUID in lower case, the only username RemixCloud gives an account.
+fn is_customer_name(username: &str) -> bool {
+    let Some(id) = username.strip_prefix("rc-") else {
+        return false;
+    };
+    let parts: Vec<&str> = id.split('-').collect();
+    let hex = |part: &str| {
+        part.bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    parts.len() == 5
+        && parts
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(part, length)| part.len() == length && hex(part))
+}
+
+/// True for a group of a tenant under customers, never one of the parent tenant's own four.
+fn is_customer_group(group: &str) -> bool {
+    let group = group.trim_start_matches('/');
+    let Some(rest) = group.strip_prefix(CUSTOMERS_PREFIX) else {
+        return false;
+    };
+    if Role::parse(rest).is_some() {
+        return false;
+    }
+    parse_group(group).is_some_and(|tenant| {
+        tenant
+            .namespace
+            .strip_prefix(CUSTOMERS_PREFIX)
+            .is_some_and(|names| names.split('-').all(is_tenant_name))
+    })
+}
+
+/// True for one part of a tenant's name: a lower case letter, then lower case letters or digits.
+fn is_tenant_name(part: &str) -> bool {
+    part.starts_with(|first: char| first.is_ascii_lowercase())
+        && part
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
 }
 
 /// What a person may do in one tenant, from the weakest to the strongest.
@@ -76,8 +193,9 @@ pub struct Person {
 }
 
 impl Person {
-    /// Builds the person from verified or locally held claims.
-    pub fn from_claims(claims: &Claims) -> Self {
+    /// The person a checked customer stands for.
+    pub fn from_customer(customer: &Customer) -> Self {
+        let claims = customer.claims();
         Self {
             subject: claims.sub.clone(),
             username: claims.preferred_username.clone(),
@@ -216,11 +334,163 @@ mod tests {
         assert!(person.pick_tenant(Some("globex")).is_err());
     }
 
+    const ID: &str = "rc-0b6f3c1e-2d4a-4f8b-9c7e-5a1d3e2f4b6c";
+
+    /// The realm roles the identity sync gives a customer, and so what a customer's token names.
+    const ROLES: [&str; 2] = [CUSTOMER_ROLE, "offline_access"];
+
+    fn make_claims(username: &str, roles: &[&str], names: &[&str]) -> Claims {
+        Claims {
+            sub: "person-1".into(),
+            preferred_username: username.into(),
+            groups: groups(names),
+            realm_access: RealmAccess {
+                roles: groups(roles),
+            },
+            ..Claims::default()
+        }
+    }
+
+    fn reject(claims: Claims) -> Option<Rejection> {
+        Customer::check(claims).err()
+    }
+
+    #[test]
+    fn a_customer_passes() {
+        let customer =
+            Customer::check(make_claims(ID, &ROLES, &["/tenant-customers-acme-admin"])).unwrap();
+        let person = Person::from_customer(&customer);
+        assert_eq!(person.username, ID);
+        assert_eq!(person.tenants[0].namespace, "tenant-customers-acme");
+    }
+
+    #[test]
+    fn a_customer_in_a_nested_tenant_passes() {
+        let customer = Customer::check(make_claims(
+            ID,
+            &ROLES,
+            &[
+                "tenant-customers-acme-view",
+                "/tenant-customers-acme-staging-admin",
+                "tenant-customers-acme2-staging-super-admin",
+            ],
+        ))
+        .unwrap();
+        let tenants = Person::from_customer(&customer).tenants;
+        assert_eq!(tenants.len(), 3);
+        assert_eq!(tenants[1].namespace, "tenant-customers-acme-staging");
+        assert_eq!(tenants[2].role, Role::SuperAdmin);
+    }
+
+    #[test]
+    fn a_customer_with_no_tenant_yet_passes() {
+        assert!(Customer::check(make_claims(ID, &ROLES, &[])).is_ok());
+    }
+
+    #[test]
+    fn a_root_tenant_admin_is_refused() {
+        let admin = make_claims("owner", &["default-roles-cozy"], &["tenant-root-admin"]);
+        assert_eq!(reject(admin), Some(Rejection::Username));
+        for group in [
+            "tenant-root-view",
+            "tenant-root-use",
+            "/tenant-root-admin",
+            "tenant-root-super-admin",
+        ] {
+            let inside = make_claims(ID, &ROLES, &["tenant-customers-acme-admin", group]);
+            assert_eq!(reject(inside), Some(Rejection::Group), "{group}");
+        }
+    }
+
+    #[test]
+    fn a_cluster_admin_is_refused() {
+        let admin = make_claims("operator", &[], &["cozystack-cluster-admin"]);
+        assert_eq!(reject(admin), Some(Rejection::Username));
+        let inside = make_claims(ID, &ROLES, &["/cozystack-cluster-admin"]);
+        assert_eq!(reject(inside), Some(Rejection::Group));
+    }
+
+    #[test]
+    fn the_parent_of_all_customers_is_refused() {
+        for group in [
+            "tenant-customers-view",
+            "tenant-customers-use",
+            "/tenant-customers-admin",
+            "tenant-customers-super-admin",
+        ] {
+            let inside = make_claims(ID, &ROLES, &["tenant-customers-acme-admin", group]);
+            assert_eq!(reject(inside), Some(Rejection::Group), "{group}");
+        }
+    }
+
+    #[test]
+    fn any_tenant_outside_customers_is_refused() {
+        for group in [
+            "tenant-other-admin",
+            "tenant-other-view",
+            "tenant-customersacme-admin",
+            "tenant-customers--admin",
+            "tenant-customers-Acme-admin",
+            "tenant-customers-1acme-admin",
+            "tenant-customers-acme-owner",
+            "tenant-customers-acme",
+            "something-else",
+            "",
+        ] {
+            let inside = make_claims(ID, &ROLES, &[group]);
+            assert_eq!(reject(inside), Some(Rejection::Group), "{group:?}");
+        }
+    }
+
+    #[test]
+    fn a_hand_made_user_is_refused() {
+        let plain = make_claims("alice", &[], &["tenant-customers-acme-admin"]);
+        assert_eq!(reject(plain), Some(Rejection::Username));
+        let named = make_claims(ID, &[], &["tenant-customers-acme-admin"]);
+        assert_eq!(reject(named), Some(Rejection::Role));
+        let granted = make_claims("alice", &ROLES, &[]);
+        assert_eq!(reject(granted), Some(Rejection::Username));
+    }
+
+    #[test]
+    fn only_rc_and_a_lower_case_uuid_is_a_customer_name() {
+        assert!(is_customer_name(ID));
+        for name in [
+            "rc-acme",
+            "rc-0B6F3C1E-2D4A-4F8B-9C7E-5A1D3E2F4B6C",
+            "rc-0b6f3c1e2d4a4f8b9c7e5a1d3e2f4b6c",
+            "rc-0b6f3c1e-2d4a-4f8b-9c7e-5a1d3e2f4b6c-x",
+            "xrc-0b6f3c1e-2d4a-4f8b-9c7e-5a1d3e2f4b6c",
+            "0b6f3c1e-2d4a-4f8b-9c7e-5a1d3e2f4b6c",
+            "",
+        ] {
+            assert!(!is_customer_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_refusal_names_nothing_internal() {
+        let text = Rejection::Group.to_string();
+        assert!(text.contains("can't be used with agents"));
+        for word in [
+            "rc-",
+            "role",
+            "group",
+            "root",
+            "admin",
+            "realm",
+            CUSTOMER_ROLE,
+        ] {
+            assert!(!text.contains(word), "{word}");
+        }
+    }
+
     #[test]
     fn reads_claims_of_an_unsigned_token() {
-        let payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"abc","preferred_username":"rc-abc","groups":["tenant-customers-acme-admin"],"exp":10}"#);
+        let payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"abc","preferred_username":"rc-abc","groups":["tenant-customers-acme-admin"],"realm_access":{"roles":["remixcloud-customer","offline_access"]},"exp":10}"#);
         let claims = read_claims(&format!("e30.{payload}.sig")).unwrap_or_default();
         assert_eq!(claims.preferred_username, "rc-abc");
         assert_eq!(claims.groups.len(), 1);
+        assert_eq!(claims.realm_access.roles, ROLES);
     }
 }

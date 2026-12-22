@@ -62,7 +62,10 @@ such as a project's instructions or custom instructions.
 
 Talk to your agent in your own words, or copy a task prompt and fill in the
 parts in [brackets]. Your agent shows you the price before it creates or
-grows anything, and waits for your yes.
+grows anything. You approve a change that raises your bill in the panel,
+through a link your agent gives you, with a code from your authenticator
+app. For anything else, your agent waits for
+your yes.
 
 ## Keeping it current
 

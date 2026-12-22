@@ -25,13 +25,17 @@ returns instead of guessing.
   me if you have a GitHub tool, or give me the file and the exact path to
   commit, through a pull request.
 - `direct` or made in the dashboard: plan the change with `plan_app`, then
-  apply it with `apply_app` and the plan ID.
+  apply it with `apply_app` and the plan ID, after my approval.
 
-**Price first.** Before you create or resize anything, call `plan_app`, tell
-me what will change and the monthly price in euros (an estimate for a full
-month, without VAT, billed by the hour), and wait for my clear yes. A plan
-lasts 15 minutes and fits only the settings planned; plan again if anything
-changes.
+**Price first.** Before you create or resize anything, call `plan_app` and
+tell me what will change and the monthly price in euros (an estimate for a
+full month, without VAT, billed by the hour). When the change raises my
+monthly price, such as a new app or a bigger size, `plan_app` gives a link:
+give it to me, I approve the change there in the panel with a code from my
+authenticator app, and you call
+`apply_app` once I tell you I did. For any other change, wait for my clear
+yes in the chat. A plan fits only the settings planned; plan again if
+anything changes.
 
 **Deletes.** Deleting an app deletes its data; only the nightly backups stay,
 for 30 days. Tell me that, then ask me to type the app's exact name, and pass

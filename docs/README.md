@@ -14,6 +14,16 @@ anything.
 | A terminal, or an agent with a shell | [The `remix` CLI](cli.md) |
 | Codex, Gemini, Windsurf or any other agent | [The prompt pack](prompts.md), with the MCP server or the CLI |
 
+## Who can sign in
+
+Sign in with your RemixCloud account, the one you made at app.remixcloud.com
+when you signed up or accepted an invitation. On RemixCloud's sign-in page,
+choose **Continue with RemixCloud**.
+
+You can't use any other account with the agent kit. If you sign in with
+another one, you see "This account can't be used with agents." Sign out of
+the dashboard, then sign in again with your RemixCloud account.
+
 ## Read this too
 
 - [Security](security.md): what an agent can and cannot do, and how to take

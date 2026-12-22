@@ -1,4 +1,4 @@
-//! Checks each caller's token: the realm's signature, the issuer, the audience and the lifetime.
+//! Checks each caller's token: the realm's signature, the issuer, the lifetime, the account and the audience.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -10,14 +10,14 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
-use http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
 use http::{HeaderMap, HeaderValue, StatusCode};
 use jsonwebtoken::errors::Error as TokenError;
 use jsonwebtoken::jwk::{Jwk, PublicKeyUse};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use parking_lot::RwLock;
 use remix_core::Error as CoreError;
-use remix_core::identity::Claims;
+use remix_core::identity::{Claims, Customer, REFUSAL, Rejection};
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
@@ -28,7 +28,9 @@ use crate::config::Config;
 use crate::realm::Realm;
 
 /// The scopes an agent asks for to reach this server.
-pub const SCOPES: [&str; 3] = ["openid", "remixcloud-mcp", "offline_access"];
+/// No `openid`, which Keycloak refuses when an agent registers itself:
+/// this server reads no ID token, only access tokens for its own audience.
+pub const SCOPES: [&str; 2] = ["remixcloud-mcp", "offline_access"];
 
 /// The signatures the server accepts. Keycloak signs with RS256 unless the realm says otherwise.
 const ALGORITHMS: [Algorithm; 2] = [Algorithm::RS256, Algorithm::ES256];
@@ -45,7 +47,7 @@ const RETRY: Duration = Duration::from_secs(5);
 /// A caller whose token passed every check, kept in the request for the tools.
 #[derive(Clone)]
 pub struct Caller {
-    pub claims: Claims,
+    pub customer: Customer,
     pub token: String,
 }
 
@@ -53,7 +55,7 @@ impl fmt::Debug for Caller {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Caller")
-            .field("subject", &self.claims.sub)
+            .field("subject", &self.customer.claims().sub)
             .finish_non_exhaustive()
     }
 }
@@ -78,6 +80,12 @@ pub enum Refusal {
 
     #[error("the token names no person")]
     NoSubject,
+
+    #[error("the account is not one the kit serves: {0:?}")]
+    Account(#[from] Rejection),
+
+    #[error("the token is not for this server")]
+    Audience,
 
     #[error("the token's claims do not parse: {0}")]
     Claims(#[from] serde_json::Error),
@@ -146,8 +154,10 @@ impl Verifier {
         drop(self.join_read());
     }
 
-    /// The claims of a token that passes every check.
-    pub async fn verify(&self, token: &str) -> Result<Claims, Refusal> {
+    /// The customer behind a token that passes every check. The account is checked
+    /// before the audience, so a realm's token for an account the kit refuses gets
+    /// that refusal, even when the realm left out this server's audience for it.
+    pub async fn verify(&self, token: &str) -> Result<Customer, Refusal> {
         let header = decode_header(token)?;
         if !ALGORITHMS.contains(&header.alg) {
             return Err(Refusal::Algorithm(header.alg));
@@ -159,11 +169,16 @@ impl Verifier {
         if kind != Some("Bearer") {
             return Err(Refusal::NotAccess);
         }
+        let addressed = holds_audience(&data.claims, &self.audience);
         let claims: Claims = serde_json::from_value(data.claims)?;
         if claims.sub.is_empty() {
             return Err(Refusal::NoSubject);
         }
-        Ok(claims)
+        let customer = Customer::check(claims)?;
+        if !addressed {
+            return Err(Refusal::Audience);
+        }
+        Ok(customer)
     }
 
     /// The key with this ID. An unknown ID waits for the running read of the keys,
@@ -198,15 +213,24 @@ impl Verifier {
         Some(read)
     }
 
-    /// What a token must satisfy besides its signature.
+    /// What a token must satisfy besides its signature. `verify` checks the audience itself.
     fn build_validation(&self, algorithm: Algorithm) -> Validation {
         let mut validation = Validation::new(algorithm);
         validation.set_issuer(&[self.realm.issuer()]);
-        validation.set_audience(&[&self.audience]);
-        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+        validation.validate_aud = false;
+        validation.set_required_spec_claims(&["exp", "iss"]);
         validation.leeway = LEEWAY;
         validation.validate_nbf = true;
         validation
+    }
+}
+
+/// True when the token's `aud`, one value or a list, names `audience`.
+fn holds_audience(claims: &Value, audience: &str) -> bool {
+    match claims.get("aud") {
+        Some(Value::String(one)) => one == audience,
+        Some(Value::Array(many)) => many.iter().any(|item| item.as_str() == Some(audience)),
+        _ => false,
     }
 }
 
@@ -312,8 +336,9 @@ impl Gate {
     }
 }
 
-/// Admits a request with a valid bearer token and records its caller. Answers
-/// 401 to a missing or refused token, and 503 while the realm's keys cannot be read.
+/// Admits a request with a customer's valid bearer token and records its caller.
+/// Answers 401 to a missing or refused token, 403 with the refusal in plain words
+/// to any account but a customer's, and 503 while the realm's keys cannot be read.
 ///
 /// The `Authorization` header is dropped once checked, so the token lives only in the `Caller`.
 pub async fn authenticate(
@@ -325,14 +350,18 @@ pub async fn authenticate(
         return refuse(&gate.missing);
     };
     match gate.verifier.verify(&token).await {
-        Ok(claims) => {
+        Ok(customer) => {
             request.headers_mut().remove(AUTHORIZATION);
-            request.extensions_mut().insert(Caller { claims, token });
+            request.extensions_mut().insert(Caller { customer, token });
             next.run(request).await
         }
         Err(refusal) if refusal.is_outage() => {
             tracing::warn!(reason = %refusal, "cannot check a token");
             StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+        Err(Refusal::Account(rejection)) => {
+            tracing::info!(reason = ?rejection, "account refused");
+            forbid()
         }
         Err(refusal) => {
             tracing::info!(reason = %refusal, "token refused");
@@ -347,6 +376,17 @@ fn read_bearer(headers: &HeaderMap) -> Option<String> {
     let (scheme, token) = value.split_once(' ')?;
     let token = token.trim();
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then(|| token.to_string())
+}
+
+/// A 403 that tells the person, through the agent, that this account can't be used.
+/// It carries no challenge, so the agent does not sign in again with the same account.
+fn forbid() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        [(CONTENT_TYPE, "text/plain; charset=utf-8")],
+        REFUSAL,
+    )
+        .into_response()
 }
 
 /// A 401 that tells the agent where to sign in.
@@ -366,6 +406,7 @@ mod tests {
     use axum::{Json, Router};
     use futures::future::join_all;
     use parking_lot::Mutex;
+    use remix_core::identity::{CUSTOMER_ROLE, RealmAccess};
     use serde_json::json;
     use tokio::net::TcpListener;
     use tokio::time::{sleep, timeout};
@@ -490,13 +531,26 @@ mod tests {
 
     #[test]
     fn a_caller_never_prints_its_token() {
-        let caller = Caller {
-            claims: Claims {
-                sub: "person".into(),
-                ..Claims::default()
+        let claims = Claims {
+            sub: "person".into(),
+            preferred_username: "rc-0b6f3c1e-2d4a-4f8b-9c7e-5a1d3e2f4b6c".into(),
+            realm_access: RealmAccess {
+                roles: vec![CUSTOMER_ROLE.into(), "offline_access".into()],
             },
+            ..Claims::default()
+        };
+        let caller = Caller {
+            customer: Customer::check(claims).unwrap(),
             token: "secret-token".into(),
         };
         assert!(!format!("{caller:?}").contains("secret-token"));
+    }
+
+    #[test]
+    fn reads_one_audience_or_a_list() {
+        assert!(holds_audience(&json!({ "aud": "mcp" }), "mcp"));
+        assert!(holds_audience(&json!({ "aud": ["account", "mcp"] }), "mcp"));
+        assert!(!holds_audience(&json!({ "aud": ["account"] }), "mcp"));
+        assert!(!holds_audience(&json!({}), "mcp"));
     }
 }

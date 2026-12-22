@@ -17,8 +17,8 @@ photos"].
 1. Check with `deploy_status` that this repo is the one connected to
    RemixCloud, and which branch and folder it uses. If it is not connected,
    give me the link to connect it.
-2. If the change costs money, tell me the monthly price from `plan_app` and
-   wait for my yes.
+2. If the change costs money, tell me the monthly price that
+   `write_app_file` gives and wait for my yes.
 3. Change only the files in the deploy folder, one app per file. Never
    rename an app, and never put a password or token in a file in plain text.
 4. Open a pull request with a short, plain description and the price. If

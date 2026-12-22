@@ -11,6 +11,7 @@ use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use axum::Form;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path as Route, Query, State};
@@ -22,22 +23,54 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
-const NAMESPACE: &str = "tenant-acme";
+const NAMESPACE: &str = "tenant-customers-acme";
 
-/// An unsigned access token for an admin of tenant acme, good until 2100.
-fn make_token() -> String {
-    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
-    let claims = json!({
+/// The username RemixCloud gives the customer every test signs in as.
+const CUSTOMER: &str = "rc-0b6f3c1e-2d4a-4f8b-9c7e-5a1d3e2f4b6c";
+
+/// The claims of a customer who is an admin of tenant acme, good until 2100.
+fn make_claims() -> Value {
+    json!({
         "sub": "person-1",
-        "preferred_username": "rc-acme",
+        "preferred_username": CUSTOMER,
         "email": "person@example.com",
-        "groups": ["tenant-acme-admin"],
+        "groups": ["tenant-customers-acme-admin"],
+        "realm_access": {"roles": ["remixcloud-customer", "offline_access"]},
         "exp": 4_102_444_800u64,
-    });
+    })
+}
+
+/// An unsigned access token with these claims.
+fn sign_claims(claims: &Value) -> String {
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
     let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
     format!("{header}.{payload}.unsigned")
+}
+
+/// An unsigned access token for the customer.
+fn make_token() -> String {
+    sign_claims(&make_claims())
+}
+
+/// The claims of the three kinds of account the kit refuses, by name.
+fn make_strangers() -> Vec<(&'static str, Value)> {
+    let mut root = make_claims();
+    root["preferred_username"] = json!("owner");
+    root["groups"] = json!(["tenant-root-admin"]);
+    root["realm_access"] = json!({"roles": ["default-roles-cozy"]});
+    let mut cluster = make_claims();
+    cluster["groups"] = json!(["cozystack-cluster-admin", "tenant-customers-acme-admin"]);
+    let mut hand = make_claims();
+    hand["preferred_username"] = json!("alice");
+    hand["realm_access"] = json!({"roles": ["offline_access"]});
+    vec![
+        ("root tenant admin", root),
+        ("cluster admin", cluster),
+        ("hand-made user", hand),
+    ]
 }
 
 /// The apps the fake holds, by plural and name.
@@ -48,6 +81,8 @@ struct Fake {
     power: Mutex<Vec<String>>,
     /// The namespaces lists were asked for.
     listed: Mutex<Vec<String>>,
+    /// The changes kept for their approval in the panel, oldest first.
+    changes: Mutex<Vec<Value>>,
 }
 
 type Shared = Arc<Fake>;
@@ -228,6 +263,87 @@ async fn serve_organizations() -> Json<Value> {
     Json(json!({"organizations": [{"id": "org-1", "name": "Acme"}]}))
 }
 
+/// The portal's OpenAPI document, listing only the approval routes.
+async fn serve_openapi() -> Json<Value> {
+    Json(json!({"paths": {
+        "/api/changes": {"post": {}},
+        "/api/changes/{change}": {"get": {}},
+        "/api/changes/{change}/use": {"post": {}},
+    }}))
+}
+
+async fn ask_change(
+    State(fake): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(refused) = refuse_unsigned(&headers) {
+        return refused;
+    }
+    if body.get("plan").is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "invalid_request"})),
+        )
+            .into_response();
+    }
+    let mut changes = fake.changes.lock();
+    let id = format!("7c1d2e3f-4a5b-4c6d-8e9f-{:012x}", changes.len() + 1);
+    let change = json!({
+        "id": id, "kind": body["kind"], "name": body["name"],
+        "plan": format!("{:A>43}", changes.len() + 1),
+        "state": "pending", "usable": false, "decidedBy": null,
+        "expiresAt": "2026-12-17T11:00:00.000Z",
+        "link": format!("https://app.invalid/orgs/org-1/changes/{id}"),
+    });
+    changes.push(change.clone());
+    (StatusCode::CREATED, Json(change)).into_response()
+}
+
+async fn read_change(
+    State(fake): State<Shared>,
+    headers: HeaderMap,
+    Route(id): Route<String>,
+) -> Response {
+    if let Some(refused) = refuse_unsigned(&headers) {
+        return refused;
+    }
+    let changes = fake.changes.lock();
+    match changes.iter().find(|change| change["id"] == json!(id)) {
+        Some(change) => Json(change.clone()).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response(),
+    }
+}
+
+/// Marks an approved change used, once, as the API does right before an apply.
+async fn use_change(
+    State(fake): State<Shared>,
+    headers: HeaderMap,
+    Route(id): Route<String>,
+) -> Response {
+    if let Some(refused) = refuse_unsigned(&headers) {
+        return refused;
+    }
+    let mut changes = fake.changes.lock();
+    let Some(change) = changes.iter_mut().find(|change| change["id"] == json!(id)) else {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response();
+    };
+    if change["state"] != json!("approved") {
+        return (StatusCode::CONFLICT, Json(json!({"error": "change_used"}))).into_response();
+    }
+    change["state"] = json!("used");
+    change["usable"] = json!(false);
+    Json(change.clone()).into_response()
+}
+
+/// Approves the newest change kept for its approval, as an owner would in the panel.
+fn approve(fake: &Fake) {
+    if let Some(change) = fake.changes.lock().last_mut() {
+        change["state"] = json!("approved");
+        change["usable"] = json!(true);
+    }
+}
+
 /// Starts the fake with a Postgres made in the dashboard and a server, which the repo applied when `repo` is true.
 async fn start(repo: bool) -> (String, Shared) {
     let fake = Shared::default();
@@ -270,6 +386,10 @@ async fn start(repo: bool) -> (String, Shared) {
             put(power),
         )
         .route("/api/orgs", get(serve_organizations))
+        .route("/api/openapi.json", get(serve_openapi))
+        .route("/api/changes", post(ask_change))
+        .route("/api/changes/{change}", get(read_change))
+        .route("/api/changes/{change}/use", post(use_change))
         .with_state(fake.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -279,6 +399,11 @@ async fn start(repo: bool) -> (String, Shared) {
 
 /// The sign-in a CI secret would hold, with a fresh unsigned access token.
 fn make_login() -> String {
+    make_login_with(&make_token())
+}
+
+/// The sign-in a CI secret would hold, with this access token.
+fn make_login_with(token: &str) -> String {
     json!({
         "issuer": "http://127.0.0.1:9/realms/example",
         "client": "remixcloud-cli",
@@ -286,7 +411,7 @@ fn make_login() -> String {
         "cluster": "https://api.invalid:6443",
         "portal": "https://app.invalid/api",
         "panel": "https://app.invalid",
-        "access": {"token": make_token(), "expires_at": 4_102_444_800u64},
+        "access": {"token": token, "expires_at": 4_102_444_800u64},
     })
     .to_string()
 }
@@ -297,6 +422,11 @@ async fn run_signed(base: &str, folder: &Path, words: &[&str]) -> Output {
 }
 
 async fn run_remix(folder: &Path, words: &[&str], base: Option<&str>) -> Output {
+    run_remix_as(folder, words, base, &make_login()).await
+}
+
+/// Runs `remix` with `login` as its sign-in when `base` names the fake.
+async fn run_remix_as(folder: &Path, words: &[&str], base: Option<&str>, login: &str) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_remix"));
     command
         .args(words)
@@ -309,7 +439,7 @@ async fn run_remix(folder: &Path, words: &[&str], base: Option<&str>) -> Output 
         .env_remove("REMIXCLOUD_PORTAL");
     if let Some(base) = base {
         command
-            .env("REMIXCLOUD_LOGIN", make_login())
+            .env("REMIXCLOUD_LOGIN", login)
             .env("REMIXCLOUD_CLUSTER", base)
             .env("REMIXCLOUD_PORTAL", format!("{base}/api"));
     }
@@ -354,7 +484,7 @@ async fn apps_lists_the_fakes_apps_as_json() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn plan_then_apply_with_the_plan_id() {
+async fn a_raise_applies_with_its_plan_once_approved_in_the_portal() {
     let (base, fake) = start(false).await;
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path();
@@ -377,11 +507,39 @@ async fn plan_then_apply_with_the_plan_id() {
     assert_eq!(plan["action"], "change");
     assert_eq!(plan["values"]["size"], "20Gi");
     let plan_id = plan["plan_id"].as_str().unwrap().to_string();
-    assert!(plan_id.starts_with("p1."));
+    assert!(plan_id.starts_with("a1."), "{plan_id}");
+    assert!(
+        plan["approval"]["link"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://app.invalid/orgs/org-1/changes/")
+    );
     assert_eq!(
         fake.apps.lock()[&("postgreses".into(), "main".into())]["spec"]["size"],
         "10Gi"
     );
+
+    let waiting = run_signed(
+        &base,
+        path,
+        &[
+            &["apply", "postgres/main"],
+            &settings[..],
+            &["--plan", &plan_id],
+        ]
+        .concat(),
+    )
+    .await;
+    assert_eq!(
+        exit_code(&waiting),
+        1,
+        "nothing applies before the approval"
+    );
+    assert_eq!(
+        fake.apps.lock()[&("postgreses".into(), "main".into())]["spec"]["size"],
+        "10Gi"
+    );
+    approve(&fake);
 
     let other = run_signed(
         &base,
@@ -425,6 +583,49 @@ async fn plan_then_apply_with_the_plan_id() {
     let app = parse_json(&read);
     assert_eq!(app["values"]["size"], "20Gi");
     assert_eq!(app["values"]["replicas"], 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_smaller_change_applies_with_a_plan_from_the_chat() {
+    let (base, fake) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path();
+    let settings = ["--set", "replicas=1"];
+    let planned = run_signed(
+        &base,
+        path,
+        &[&["plan", "postgres/main"], &settings[..]].concat(),
+    )
+    .await;
+    let plan = parse_json(&planned);
+    assert!(
+        plan["price"]["change_eur_month"].as_f64().unwrap() < 0.0,
+        "{plan}"
+    );
+    let plan_id = plan["plan_id"].as_str().unwrap().to_string();
+    assert!(plan_id.starts_with("p1."), "{plan_id}");
+    assert!(fake.changes.lock().is_empty(), "no approval is asked for");
+    let applied = run_signed(
+        &base,
+        path,
+        &[
+            &["apply", "postgres/main"],
+            &settings[..],
+            &["--plan", &plan_id],
+        ]
+        .concat(),
+    )
+    .await;
+    assert_eq!(
+        exit_code(&applied),
+        0,
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    assert_eq!(
+        fake.apps.lock()[&("postgreses".into(), "main".into())]["spec"]["replicas"],
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -588,7 +789,7 @@ async fn whoami_and_portal_tools_answer() {
         String::from_utf8_lossy(&who.stderr)
     );
     let who = parse_json(&who);
-    assert_eq!(who["person"]["username"], "rc-acme");
+    assert_eq!(who["person"]["username"], CUSTOMER);
     assert_eq!(who["tenants"][0]["role"], "admin");
     let usage = run_signed(&base, folder.path(), &["usage", "--organization", "org-1"]).await;
     assert_eq!(
@@ -773,4 +974,210 @@ async fn no_token_goes_to_a_realm_that_names_another_issuer() {
     assert_eq!(parse_json(&logout)["revoked"], false);
     assert_eq!(realm.calls.load(Ordering::SeqCst), 0);
     assert!(!kept.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_customer_sign_in_reaches_the_apps() {
+    let (base, fake) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let output = run_signed(&base, folder.path(), &["apps"]).await;
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listed = fake.listed.lock();
+    assert!(!listed.is_empty());
+    assert!(listed.iter().all(|namespace| namespace == NAMESPACE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_sign_in_of_any_other_account_is_refused_before_any_call() {
+    let (base, fake) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    for (account, claims) in make_strangers() {
+        let login = make_login_with(&sign_claims(&claims));
+        for words in [&["apps"][..], &["whoami"][..]] {
+            let output = run_remix_as(folder.path(), words, Some(&base), &login).await;
+            assert_eq!(exit_code(&output), 1, "{account}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                error.contains("can't be used with agents"),
+                "{account}: {error}"
+            );
+            assert!(!error.contains("remixcloud-customer"), "{account}: {error}");
+            assert!(output.stdout.is_empty(), "{account}");
+        }
+    }
+    assert!(fake.listed.lock().is_empty(), "no call reached the apps");
+}
+
+/// A fake sign-in server for `remix login --device`. It answers the device flow
+/// at once with an access token of `claims`, and counts the sign-ins it ended.
+/// Like Keycloak for a client that requires PKCE, it refuses a device request
+/// without an S256 challenge, and a token request whose verifier does not match.
+#[derive(Clone)]
+struct Issuer {
+    base: String,
+    claims: Value,
+    challenge: Arc<Mutex<Option<String>>>,
+    ended: Arc<AtomicUsize>,
+}
+
+impl Issuer {
+    async fn start(claims: Value) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let issuer = Issuer {
+            base,
+            claims,
+            challenge: Arc::default(),
+            ended: Arc::default(),
+        };
+        let app = Router::new()
+            .route("/remixcloud", get(describe_platform))
+            .route("/.well-known/openid-configuration", get(describe_issuer))
+            .route("/device", post(start_device))
+            .route("/token", post(issue_tokens))
+            .route("/revoke", post(end_sign_in))
+            .with_state(issuer.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        issuer
+    }
+
+    /// Runs `remix login --device`, saving the sign-in to `saved`.
+    async fn sign_in(&self, folder: &Path, saved: &Path) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_remix"))
+            .args(["login", "--device", "--json", "--save-to"])
+            .arg(saved)
+            .current_dir(folder)
+            .env("REMIXCLOUD_CONFIG_DIR", folder.join(".config"))
+            .env("REMIXCLOUD_DISCOVERY", format!("{}/remixcloud", self.base))
+            .env("NO_COLOR", "1")
+            .env_remove("REMIXCLOUD_TOKEN")
+            .env_remove("REMIXCLOUD_LOGIN")
+            .output()
+            .await
+            .unwrap()
+    }
+}
+
+async fn describe_platform(State(issuer): State<Issuer>) -> Json<Value> {
+    Json(json!({
+        "issuer": issuer.base,
+        "cluster": "https://api.invalid:6443",
+        "portal": "https://app.invalid/api",
+        "panel": "https://app.invalid",
+        "client": "remixcloud-cli",
+    }))
+}
+
+async fn describe_issuer(State(issuer): State<Issuer>) -> Json<Value> {
+    let base = &issuer.base;
+    Json(json!({
+        "issuer": base,
+        "authorization_endpoint": format!("{base}/auth"),
+        "token_endpoint": format!("{base}/token"),
+        "device_authorization_endpoint": format!("{base}/device"),
+        "revocation_endpoint": format!("{base}/revoke"),
+        "jwks_uri": format!("{base}/certs"),
+    }))
+}
+
+async fn start_device(
+    State(issuer): State<Issuer>,
+    Form(form): Form<BTreeMap<String, String>>,
+) -> Response {
+    if form.get("code_challenge_method").map(String::as_str) != Some("S256") {
+        return refuse_grant(
+            "invalid_request",
+            "Missing parameter: code_challenge_method",
+        );
+    }
+    let Some(challenge) = form.get("code_challenge") else {
+        return refuse_grant("invalid_request", "Missing parameter: code_challenge");
+    };
+    *issuer.challenge.lock() = Some(challenge.clone());
+    Json(json!({
+        "device_code": "device",
+        "user_code": "ABCD-EFGH",
+        "verification_uri": format!("{}/verify", issuer.base),
+        "interval": 1,
+        "expires_in": 60,
+    }))
+    .into_response()
+}
+
+async fn issue_tokens(
+    State(issuer): State<Issuer>,
+    Form(form): Form<BTreeMap<String, String>>,
+) -> Response {
+    let proof = form
+        .get("code_verifier")
+        .map(|verifier| URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())));
+    if proof.is_none() || proof != *issuer.challenge.lock() {
+        return refuse_grant("invalid_grant", "PKCE verification failed");
+    }
+    let mut claims = issuer.claims.clone();
+    claims["exp"] = json!(4_102_444_800u64);
+    Json(json!({
+        "access_token": sign_claims(&claims),
+        "refresh_token": "lasting",
+        "expires_in": 300,
+        "token_type": "Bearer",
+    }))
+    .into_response()
+}
+
+/// A refusal in the shape of Keycloak's token endpoint.
+fn refuse_grant(error: &str, description: &str) -> Response {
+    let body = json!({ "error": error, "error_description": description });
+    (StatusCode::BAD_REQUEST, Json(body)).into_response()
+}
+
+async fn end_sign_in(State(issuer): State<Issuer>) -> StatusCode {
+    issuer.ended.fetch_add(1, Ordering::SeqCst);
+    StatusCode::OK
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn login_keeps_a_customer_sign_in() {
+    let issuer = Issuer::start(make_claims()).await;
+    let folder = tempfile::tempdir().unwrap();
+    let saved = folder.path().join("ci-login.json");
+    let output = issuer.sign_in(folder.path(), &saved).await;
+    assert_eq!(
+        exit_code(&output),
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let answer = parse_json(&output);
+    assert_eq!(answer["signed_in"], true);
+    assert_eq!(answer["username"], CUSTOMER);
+    assert!(saved.exists());
+    assert_eq!(issuer.ended.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn login_refuses_any_other_account_and_ends_its_sign_in() {
+    for (account, claims) in make_strangers() {
+        let issuer = Issuer::start(claims).await;
+        let folder = tempfile::tempdir().unwrap();
+        let saved = folder.path().join("ci-login.json");
+        let output = issuer.sign_in(folder.path(), &saved).await;
+        assert_eq!(exit_code(&output), 1, "{account}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("can't be used with agents"),
+            "{account}: {error}"
+        );
+        assert!(!saved.exists(), "{account}: the sign-in is kept nowhere");
+        assert!(
+            !folder.path().join(".config").join("login.json").exists(),
+            "{account}"
+        );
+        assert_eq!(issuer.ended.load(Ordering::SeqCst), 1, "{account}");
+    }
 }

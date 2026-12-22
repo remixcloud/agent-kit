@@ -19,11 +19,31 @@ type anything.
 
 ## Prices before spending
 
-Every create or resize is planned first. The plan shows what changes and the
-monthly price, and the agent must show you that price and wait for your yes.
-The plan is valid for 15 minutes and only for exactly what was planned, so
-nothing different can be applied with it. Your tenant's quota and your
-account's limits still hold, whatever an agent does.
+Every create or resize is planned first, and planning changes nothing in your
+tenant. The agent shows you what changes and the monthly price.
+
+When a change raises your monthly price, such as a new app or a bigger size,
+you approve it in the panel, not in the chat. The agent gives you a link to
+a page that shows the change, the app, and the monthly price before and
+after. An owner or an admin of your organization approves it there with a
+new code from their authenticator app each time, or declines it, which needs
+no code. Through the RemixCloud MCP server, the agent can apply the change only
+after that approval, only exactly as planned, only once, and only within the
+hour.
+
+With the CLI or `remix mcp` on your own computer, you get the same link and
+approve the same way. There, though, the checks happen on your computer with
+your own sign-in, and an agent that can run commands there holds that sign-in
+too, so it could change your apps without them. We can hold an agent to the
+approval only when it connects through the RemixCloud MCP server.
+
+A change that doesn't raise your bill, such as a smaller size, applies after
+your yes in the chat. Its plan is valid for 15 minutes and only for exactly
+what was planned. On the repo path, your merge of the pull request is the
+approval.
+
+Your tenant's quota and your account's limits still hold, whatever an agent
+does.
 
 ## Deletes are typed
 
@@ -51,15 +71,18 @@ own review rules on GitHub apply to agents too.
 
 You can end an agent's access at any time:
 
-1. **Sign it out.** In your RemixCloud account settings, where you manage
-   your password and two-step sign-in, find the signed-in sessions and the
-   applications you allowed. Sign out the agent's session, or remove its
-   access. The agent then has to ask you to sign in again.
+1. **Remove it in RemixCloud.** In your panel at app.remixcloud.com, open
+   Agents. Under Connected agents you see every agent you allowed, with when
+   you allowed it and when it last worked as you. Choose Remove, then Remove
+   now. Within 5 minutes the agent stops working as you, and it has to ask
+   you to sign in again. The remix CLI shows as RemixCloud CLI. Remove it,
+   and you sign the CLI in again on every machine where you use it.
 2. **Remove the connector** from the agent: in Claude Code, run `/mcp`, pick
    `remixcloud` and clear its authentication, or `claude mcp remove remixcloud`, or uninstall the
    plugin; in a chat app, remove the RemixCloud connector in its settings.
-3. **For CI:** delete a `rcp_` or `rco_` token in the panel, and sign out a
-   `REMIXCLOUD_LOGIN` sign-in as in step 1.
+3. **For CI:** delete a `rcp_` or `rco_` token in the panel, and remove a
+   `REMIXCLOUD_LOGIN` sign-in as in step 1. You find it in the list as
+   RemixCloud CLI.
 
 Do both steps 1 and 2 when you stop using an agent, or if you think it did
 something you did not ask for. Then write to hello@remixcloud.com if you

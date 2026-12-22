@@ -1,6 +1,6 @@
 {
   "name": "remixcloud",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Run your RemixCloud apps from Claude Code: servers, databases, buckets, domains and deploys from git, with prices shown before anything is spent.",
   "author": {
     "name": "RemixCloud",

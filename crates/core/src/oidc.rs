@@ -1,5 +1,6 @@
 //! Sign-in with Keycloak: PKCE in the browser, the device flow, refresh, and token exchange.
 
+use std::fmt;
 use std::time::Duration;
 
 use base64::Engine;
@@ -45,7 +46,7 @@ impl Tokens {
 }
 
 /// A PKCE pair: the verifier the CLI keeps and the challenge it sends.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Pkce {
     pub verifier: String,
     pub challenge: String,
@@ -63,17 +64,54 @@ impl Pkce {
     }
 }
 
-/// What the device flow shows the person.
-#[derive(Debug, Clone, Deserialize)]
+/// Shows the challenge only. The verifier stays out of logs and errors.
+impl fmt::Debug for Pkce {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Pkce")
+            .field("challenge", &self.challenge)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the device flow shows the person, and the PKCE pair that finishes it.
+#[derive(Debug, Clone)]
 pub struct DeviceCode {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
-    #[serde(default)]
     pub verification_uri_complete: Option<String>,
-    #[serde(default = "default_interval")]
     pub interval: u64,
     pub expires_in: u64,
+    pkce: Pkce,
+}
+
+/// The raw answer of the device authorization endpoint.
+#[derive(Debug, Deserialize)]
+struct DeviceAnswer {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    #[serde(default)]
+    verification_uri_complete: Option<String>,
+    #[serde(default = "default_interval")]
+    interval: u64,
+    expires_in: u64,
+}
+
+impl DeviceCode {
+    /// The code Keycloak gave, with the pair whose challenge started it.
+    fn new(answer: DeviceAnswer, pkce: Pkce) -> Self {
+        Self {
+            device_code: answer.device_code,
+            user_code: answer.user_code,
+            verification_uri: answer.verification_uri,
+            verification_uri_complete: answer.verification_uri_complete,
+            interval: answer.interval,
+            expires_in: answer.expires_in,
+            pkce,
+        }
+    }
 }
 
 fn default_interval() -> u64 {
@@ -172,7 +210,7 @@ impl Provider {
         self.token(http, &form, None).await
     }
 
-    /// Starts the device flow.
+    /// Starts the device flow with a fresh PKCE pair, S256.
     pub async fn start_device(
         &self,
         http: &reqwest::Client,
@@ -183,15 +221,19 @@ impl Provider {
             .device_authorization_endpoint
             .as_deref()
             .ok_or_else(|| Error::SignIn("this realm has no device flow".into()))?;
-        let response = http
-            .post(endpoint)
-            .form(&[("client_id", client), ("scope", scope)])
-            .send()
-            .await?;
+        let pkce = Pkce::generate();
+        let form = [
+            ("client_id", client),
+            ("scope", scope),
+            ("code_challenge", pkce.challenge.as_str()),
+            ("code_challenge_method", "S256"),
+        ];
+        let response = http.post(endpoint).form(&form).send().await?;
         if !response.status().is_success() {
             return Err(Error::SignIn(token_error(response).await));
         }
-        Ok(response.json().await?)
+        let answer: DeviceAnswer = response.json().await?;
+        Ok(DeviceCode::new(answer, pkce))
     }
 
     /// Waits for the person to finish the device flow, polling at the interval Keycloak asks.
@@ -214,6 +256,7 @@ impl Provider {
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                 ("client_id", client),
                 ("device_code", device.device_code.as_str()),
+                ("code_verifier", device.pkce.verifier.as_str()),
             ];
             match self.token(http, &form, None).await {
                 Ok(tokens) => return Ok(tokens),
@@ -334,7 +377,63 @@ pub fn random_text(bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use axum::extract::State;
+    use axum::routing::post;
+    use axum::{Form, Json, Router};
+    use parking_lot::Mutex;
+    use serde_json::{Value, json};
+
     use super::*;
+
+    /// Every form a fake sign-in server got, in order.
+    type Forms = Arc<Mutex<Vec<HashMap<String, String>>>>;
+
+    /// A fake sign-in server whose device flow finishes at once.
+    async fn serve_device() -> (Provider, Forms) {
+        let forms = Forms::default();
+        let app = Router::new()
+            .route("/device", post(answer_device))
+            .route("/token", post(answer_token))
+            .with_state(forms.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let provider = Provider {
+            device_authorization_endpoint: Some(format!("{base}/device")),
+            token_endpoint: format!("{base}/token"),
+            ..provider()
+        };
+        (provider, forms)
+    }
+
+    async fn answer_device(
+        State(forms): State<Forms>,
+        Form(form): Form<HashMap<String, String>>,
+    ) -> Json<Value> {
+        forms.lock().push(form);
+        Json(json!({
+            "device_code": "device",
+            "user_code": "ABCD-EFGH",
+            "verification_uri": "https://id.example/device",
+            "interval": 1,
+            "expires_in": 60,
+        }))
+    }
+
+    async fn answer_token(
+        State(forms): State<Forms>,
+        Form(form): Form<HashMap<String, String>>,
+    ) -> Json<Value> {
+        forms.lock().push(form);
+        Json(json!({
+            "access_token": "access",
+            "refresh_token": "lasting",
+            "expires_in": 300,
+        }))
+    }
 
     fn provider() -> Provider {
         Provider {
@@ -373,5 +472,45 @@ mod tests {
         let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
         assert!(query.contains(&("code_challenge_method".into(), "S256".into())));
         assert!(query.contains(&("client_id".into(), "remixcloud-cli".into())));
+    }
+
+    #[tokio::test]
+    async fn the_device_flow_sends_a_challenge_and_proves_it() {
+        let (provider, forms) = serve_device().await;
+        let http = reqwest::Client::new();
+        let device = provider
+            .start_device(&http, "remixcloud-cli", "openid offline_access")
+            .await
+            .unwrap();
+        provider
+            .finish_device(&http, "remixcloud-cli", &device)
+            .await
+            .unwrap();
+
+        let forms = forms.lock();
+        assert_eq!(forms.len(), 2, "one device request, one token request");
+        let (request, grant) = (&forms[0], &forms[1]);
+        assert_eq!(request["client_id"], "remixcloud-cli");
+        assert_eq!(request["code_challenge_method"], "S256");
+        assert_eq!(
+            grant["grant_type"],
+            "urn:ietf:params:oauth:grant-type:device_code"
+        );
+        assert_eq!(grant["device_code"], "device");
+        let verifier = &grant["code_verifier"];
+        assert!(verifier.len() >= 43);
+        assert_eq!(
+            request["code_challenge"],
+            URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+        );
+        assert!(!format!("{device:?}").contains(verifier.as_str()));
+    }
+
+    #[test]
+    fn the_verifier_stays_out_of_debug() {
+        let pkce = Pkce::generate();
+        let shown = format!("{pkce:?}");
+        assert!(shown.contains(&pkce.challenge));
+        assert!(!shown.contains(&pkce.verifier));
     }
 }

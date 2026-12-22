@@ -29,10 +29,13 @@ another branch, say so before you write anything.
 
 ## 2. Price the change
 
-For a new app or a resize, call `plan_app` with the settings you intend to
-write. Tell the person the monthly price and wait for a yes. `plan_app` writes
-nothing; it also catches settings RemixCloud would refuse, and a quota that
-is too small. See the `add-app` skill for choosing kinds and sizes.
+For a new app or a resize, the price comes from `write_app_file` in the next
+step. It checks the settings with RemixCloud and changes nothing in the
+tenant, so it also catches settings RemixCloud would refuse, and a quota that
+is too small. Tell the person the monthly price and wait for a yes before you
+commit. Don't use `plan_app` on this path: for a change that raises the bill
+it asks for an approval in the panel, and here the person's merge is the
+approval. See the `add-app` skill for choosing kinds and sizes.
 
 ## 3. Write the file
 
@@ -77,8 +80,8 @@ type the app's name before you remove the file.
 
 - If the person merges their own changes, or the branch is protected, open a
   pull request into the connected branch. Its description says, in plain
-  words, what changes and the monthly price from `plan_app`. The change goes
-  live when they merge it.
+  words, what changes and the monthly price from `write_app_file`. The
+  change goes live when they merge it.
 - If they asked you to push straight to the connected branch, commit with a
   clear message and push.
 
@@ -120,6 +123,6 @@ If the deploy reports an error, or an app stays not Ready, use the
 
 An app made directly or in the dashboard can move to the repo. Read it with
 `get_app`, write its file with the same settings through `write_app_file`,
-and open a pull request. Plan it first: the price should not change. Once the
-deploy applies it, its path reads `repo`, and from then on it changes only
-through its file.
+and open a pull request. The price `write_app_file` gives should not
+change. Once the deploy applies it, its path reads `repo`, and from then on
+it changes only through its file.

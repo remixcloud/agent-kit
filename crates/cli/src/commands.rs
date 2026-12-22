@@ -186,18 +186,66 @@ async fn apply_interactively(
         output::render_plan(&planned.value, Palette::detect(), false)
     );
     let Some(plan) = planned.value["plan_id"].as_str() else {
-        eprintln!(
-            "Nothing applied: your repo manages this app, so the change goes through the file named above."
-        );
+        if planned.value["approval"]["needed"] == true {
+            eprintln!("Nothing applied: make this change in the dashboard instead.");
+        } else {
+            eprintln!(
+                "Nothing applied: your repo manages this app, so the change goes through the file named above."
+            );
+        }
         return Ok(Exit::Failed);
     };
-    if !says_yes(&ask("\nApply? [y/N] ")?) {
+    let approved = match planned.value["approval"]["id"].as_str() {
+        Some(id) => wait_for_approval(session, id).await?,
+        None => says_yes(&ask("\nApply? [y/N] ")?),
+    };
+    if !approved {
         println!("Nothing changed.");
         return Ok(Exit::Success);
     }
     input["plan_id"] = json!(plan);
     let applied = tools::call(session, "apply_app", input).await;
     Ok(output::show(format, "apply_app", &applied))
+}
+
+/// Waits while the person approves the change in the panel. False when they cancel, or when
+/// the panel says someone declined it or it can't apply any more. An error stops the wait.
+async fn wait_for_approval(session: &Session, id: &str) -> anyhow::Result<bool> {
+    let prompt = || {
+        ask("\nApprove it at the link above, then press Enter to apply it, or type n to cancel: ")
+    };
+    wait_with(prompt, || async { Ok(session.portal.change(id).await?) }).await
+}
+
+/// The wait itself: `prompt` asks the person, and `read` reads the change from the panel.
+async fn wait_with<Prompt, Read, Reading>(
+    mut prompt: Prompt,
+    mut read: Read,
+) -> anyhow::Result<bool>
+where
+    Prompt: FnMut() -> anyhow::Result<String>,
+    Read: FnMut() -> Reading,
+    Reading: Future<Output = anyhow::Result<Value>>,
+{
+    loop {
+        if says_no(&prompt()?) {
+            return Ok(false);
+        }
+        let change = read().await?;
+        match (change["state"].as_str(), change["usable"].as_bool()) {
+            (Some("approved"), Some(true)) => return Ok(true),
+            (Some("pending"), _) => eprintln!("Nobody approved it yet."),
+            (Some("declined"), _) => {
+                let decider = change["decidedBy"].as_str().unwrap_or("Someone");
+                eprintln!("{decider} declined it in the panel.");
+                return Ok(false);
+            }
+            _ => {
+                eprintln!("This approval can't be used any more. Plan the change again.");
+                return Ok(false);
+            }
+        }
+    }
 }
 
 /// The tool and input for a command.
@@ -292,6 +340,10 @@ fn ask(question: &str) -> anyhow::Result<String> {
 /// True for a yes.
 fn says_yes(answer: &str) -> bool {
     matches!(answer.to_lowercase().as_str(), "y" | "yes")
+}
+
+fn says_no(answer: &str) -> bool {
+    matches!(answer.to_lowercase().as_str(), "n" | "no")
 }
 
 #[cfg(test)]
@@ -421,5 +473,66 @@ mod tests {
         let error = complete(parse(&["delete", "postgres/main"]), false).unwrap_err();
         assert!(error.downcast_ref::<crate::exit::Usage>().is_some());
         assert!(says_yes("Y") && says_yes("yes") && !says_yes("") && !says_yes("no"));
+    }
+
+    /// Runs the wait with the person pressing Enter each time and the panel answering `answers`
+    /// in turn. Returns its result and how many times it asked the person.
+    async fn wait_through(answers: Vec<anyhow::Result<Value>>) -> (anyhow::Result<bool>, usize) {
+        let mut answers = answers.into_iter();
+        let mut asked = 0;
+        let result = wait_with(
+            || {
+                asked += 1;
+                Ok(String::new())
+            },
+            || {
+                let next = answers.next();
+                async move { next.unwrap_or_else(|| Err(anyhow::anyhow!("asked once too often"))) }
+            },
+        )
+        .await;
+        (result, asked)
+    }
+
+    #[tokio::test]
+    async fn the_wait_applies_once_the_change_is_approved() {
+        let pending = json!({"state": "pending", "usable": false});
+        let approved = json!({"state": "approved", "usable": true});
+        let (result, asked) = wait_through(vec![Ok(pending), Ok(approved)]).await;
+        assert!(result.unwrap());
+        assert_eq!(asked, 2);
+    }
+
+    #[tokio::test]
+    async fn the_wait_stops_on_an_error() {
+        let (result, asked) = wait_through(vec![Err(anyhow::anyhow!("the panel is down"))]).await;
+        assert_eq!(result.unwrap_err().to_string(), "the panel is down");
+        assert_eq!(asked, 1);
+    }
+
+    #[tokio::test]
+    async fn the_wait_stops_when_the_change_cant_apply() {
+        let ends = [
+            json!({"state": "declined", "usable": false, "decidedBy": "Ada Lovelace"}),
+            json!({"state": "expired", "usable": false}),
+            json!({"state": "used", "usable": false}),
+            json!({"state": "approved", "usable": false}),
+            json!({}),
+        ];
+        for end in ends {
+            let (result, asked) = wait_through(vec![Ok(end.clone())]).await;
+            assert!(!result.unwrap(), "{end}");
+            assert_eq!(asked, 1, "{end}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_wait_stops_when_the_person_cancels() {
+        let result = wait_with(
+            || Ok("n".into()),
+            || async { Err(anyhow::anyhow!("read after a cancel")) },
+        )
+        .await;
+        assert!(!result.unwrap());
     }
 }

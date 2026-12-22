@@ -67,8 +67,9 @@ instructions.
 ## What sign-in asks
 
 1. Your browser opens RemixCloud's sign-in page. Check that the address is on
-   `remixcloud.com`. Sign in as you do for the dashboard, with your two-step
-   sign-in.
+   `remixcloud.com`. Choose **Continue with RemixCloud** and sign in as you
+   do for the dashboard, with your two-step sign-in. You can sign in only
+   with your RemixCloud account; see [who can sign in](README.md#who-can-sign-in).
 2. A consent screen names the agent that asks for access, and what it asks
    for:
    - who you are;
@@ -92,8 +93,8 @@ You can take the access back at any time. See [security](security.md).
 | `describe_kind` | A kind's settings, defaults, sizes and how it is priced | Read only |
 | `list_apps` | Every app, its state, how it is managed and its monthly estimate | Read only |
 | `get_app` | One app: settings, state, addresses, and the names of its Secrets, never their values | Read only |
-| `plan_app` | A dry run of a create or change, with the monthly price and a plan ID. Nothing is written | Read only |
-| `apply_app` | Applies a planned change | Changes things |
+| `plan_app` | A dry run of a create or change, with the monthly price and a plan ID. For a change that raises your bill, also the link where you approve it. Nothing changes in your tenant | Read only |
+| `apply_app` | Applies a planned change, once: one that raises your bill after you approved it in the panel, any other after your yes | Changes things |
 | `delete_app` | Deletes an app and its data. You type its exact name to confirm | Destructive |
 | `write_app_file` | Gives the file for an app, with its path, for your repo. Through `remix mcp` it also writes the file in your checkout | Read only on RemixCloud |
 | `power_server` | Starts, stops or restarts a server | Changes things |
@@ -110,10 +111,23 @@ Chat apps usually ask you before a tool that changes things runs, and always
 before a destructive one. A tool that is not ready yet answers
 `not_available` with a link to the page that does the same.
 
+When a change raises your monthly price, such as a new app or a bigger size,
+your agent gives you a link to the panel. You sign in there, see the change
+and its monthly price before and after, and approve or decline it. Only an
+owner or an admin of your organization can approve it, with a new code from
+their authenticator app each time. Tell the agent once you did, and it
+applies the change, once. For any other change, the agent waits for your
+yes in the chat. When your agent connects through the RemixCloud MCP
+server, we hold it to these steps. With `remix mcp` on your computer, the
+agent holds your own sign-in, so it could go around them.
+
 ## If something goes wrong
 
 - **The agent says it needs to sign in again.** Sign-in lasts for weeks, not
   forever. Sign in again the same way (in Claude Code, `/mcp`).
+- **The agent says this account can't be used with agents.** You signed in
+  with an account other than your RemixCloud account. Sign out of the
+  dashboard, then connect again and choose **Continue with RemixCloud**.
 - **A tool says you may not do something.** Your role does not allow it. An
   admin of your organization can change roles.
 - **Anything else:** write to hello@remixcloud.com.

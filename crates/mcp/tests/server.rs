@@ -156,7 +156,7 @@ async fn read_message(response: reqwest::Response) -> Value {
 
 fn build_challenge(harness: &Harness) -> String {
     format!(
-        "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"openid remixcloud-mcp offline_access\"",
+        "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"remixcloud-mcp offline_access\"",
         harness.base
     )
 }
@@ -193,6 +193,94 @@ async fn a_token_for_another_audience_is_refused() {
         read_challenge(&response),
         format!("{}, error=\"invalid_token\"", build_challenge(&harness))
     );
+}
+
+/// The claims of the kinds of account the kit refuses, by name.
+fn make_strangers(harness: &Harness) -> Vec<(&'static str, Value)> {
+    let mut root = harness.realm.build_claims();
+    root["preferred_username"] = json!("owner");
+    root["groups"] = json!(["tenant-root-admin"]);
+    root["realm_access"] = json!({ "roles": ["default-roles-cozy", "offline_access"] });
+    let mut cluster = harness.realm.build_claims();
+    cluster["groups"] = json!(["cozystack-cluster-admin", "tenant-customers-acme-admin"]);
+    let mut hand = harness.realm.build_claims();
+    hand["preferred_username"] = json!("alice");
+    hand["realm_access"] = json!({ "roles": ["offline_access"] });
+    let mut parent = harness.realm.build_claims();
+    parent["groups"] = json!(["tenant-customers-admin"]);
+    let mut other = harness.realm.build_claims();
+    other["groups"] = json!(["tenant-customers-acme-admin", "tenant-other-admin"]);
+    vec![
+        ("root tenant admin", root),
+        ("cluster admin", cluster),
+        ("hand-made user", hand),
+        ("admin of every customer", parent),
+        ("member of a tenant outside customers", other),
+    ]
+}
+
+/// Checks a refused account's answer: 403 with the refusal in plain words, and no challenge.
+async fn expect_refusal(response: reqwest::Response, account: &str) {
+    assert_eq!(response.status(), 403, "{account}");
+    assert!(
+        response.headers().get("www-authenticate").is_none(),
+        "{account}: a challenge would make the agent sign in again"
+    );
+    let text = response.text().await.unwrap();
+    assert!(
+        text.contains("can't be used with agents"),
+        "{account}: {text}"
+    );
+    assert!(!text.contains("remixcloud-customer"), "{account}: {text}");
+}
+
+#[tokio::test]
+async fn a_customer_passes() {
+    let harness = Harness::start().await;
+    let (answer, failed) = harness
+        .call(&harness.realm.issue_token(), "whoami", json!({}))
+        .await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["person"]["username"], fakes::CUSTOMER);
+}
+
+#[tokio::test]
+async fn any_other_account_is_refused_before_any_exchange() {
+    let harness = Harness::start().await;
+    for (account, claims) in make_strangers(&harness) {
+        let token = harness.realm.sign(&claims);
+        expect_refusal(harness.post(Some(&token), &build_listing()).await, account).await;
+        let call = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "list_apps", "arguments": {} },
+        });
+        expect_refusal(harness.post(Some(&token), &call).await, account).await;
+    }
+    assert_eq!(harness.realm.exchanges.load(Ordering::SeqCst), 0);
+    assert!(harness.apps.stored("existing").is_some());
+}
+
+#[tokio::test]
+async fn an_account_the_realm_gave_no_audience_hears_why() {
+    let harness = Harness::start().await;
+    for (account, mut claims) in make_strangers(&harness) {
+        claims["aud"] = json!("account");
+        let response = harness
+            .post(Some(&harness.realm.sign(&claims)), &build_listing())
+            .await;
+        expect_refusal(response, account).await;
+    }
+    let mut unaddressed = harness.realm.build_claims();
+    unaddressed.as_object_mut().unwrap().remove("aud");
+    let response = harness
+        .post(Some(&harness.realm.sign(&unaddressed)), &build_listing())
+        .await;
+    assert_eq!(
+        response.status(),
+        401,
+        "a customer's token without the audience"
+    );
+    assert!(read_challenge(&response).contains("error=\"invalid_token\""));
 }
 
 #[tokio::test]
@@ -326,7 +414,7 @@ async fn serves_the_protected_resource_metadata() {
     let expected = json!({
         "resource": format!("{}/mcp", harness.base),
         "authorization_servers": [harness.realm.issuer],
-        "scopes_supported": ["openid", "remixcloud-mcp", "offline_access"],
+        "scopes_supported": ["remixcloud-mcp", "offline_access"],
         "bearer_methods_supported": ["header"],
         "resource_name": "RemixCloud",
     });
@@ -413,32 +501,73 @@ async fn accepts_tokens_signed_with_es256() {
     assert!(!failed, "{answer}");
 }
 
-#[tokio::test]
-async fn applies_only_the_change_that_was_planned() {
-    let harness = Harness::start().await;
-    let token = harness.realm.issue_token();
-    let change = json!({ "kind": "Postgres", "name": "main", "values": { "size": "20Gi" } });
-    let (plan, failed) = harness.call(&token, "plan_app", change.clone()).await;
+/// Plans a change and checks that the plan wrote nothing. Returns the plan.
+async fn plan(harness: &Harness, token: &str, change: &Value) -> Value {
+    let name = change["name"].as_str().unwrap();
+    let before = harness.apps.stored(name);
+    let (plan, failed) = harness.call(token, "plan_app", change.clone()).await;
     assert!(!failed, "{plan}");
-    assert_eq!(plan["action"], "create");
-    let plan_id = plan["plan_id"].as_str().unwrap().to_string();
-    assert!(plan_id.starts_with("p1."));
-    assert!(
-        harness.apps.stored("main").is_none(),
+    assert_eq!(
+        harness.apps.stored(name),
+        before,
         "a plan must write nothing"
     );
+    plan
+}
 
+/// Applies `change` with `plan_id`, and returns the answer and whether it failed.
+async fn apply(harness: &Harness, token: &str, change: &Value, plan_id: &str) -> (Value, bool) {
+    let mut input = change.clone();
+    input["plan_id"] = json!(plan_id);
+    harness.call(token, "apply_app", input).await
+}
+
+#[tokio::test]
+async fn a_new_app_applies_only_once_approved_in_the_portal() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "main", "values": { "size": "20Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    assert_eq!(planned["action"], "create");
+    assert!(harness.apps.stored("main").is_none());
+    let plan_id = planned["plan_id"].as_str().unwrap().to_string();
+    assert!(plan_id.starts_with("a1."), "{plan_id}");
+    assert_eq!(planned["expires_in_minutes"], 60);
+    let link = planned["approval"]["link"].as_str().unwrap();
+    assert!(link.starts_with("https://app.example.test/orgs/"), "{link}");
+    assert!(planned["next"].as_str().unwrap().contains(link));
+
+    let asked = harness.apps.changes();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["tenant"], "acme");
+    assert_eq!(asked[0]["kind"], "Postgres");
+    assert_eq!(asked[0]["before"], Value::Null);
+    assert_eq!(asked[0]["after"]["size"], "20Gi");
+
+    let (waiting, failed) = apply(&harness, &token, &change, &plan_id).await;
+    assert!(failed, "{waiting}");
+    assert_eq!(waiting["error"], "refused");
+    assert!(
+        waiting["message"].as_str().unwrap().contains(link),
+        "{waiting}"
+    );
+    assert!(
+        harness.apps.stored("main").is_none(),
+        "nothing applies before the approval"
+    );
+
+    harness.apps.decide("approved");
     let mut altered = change.clone();
     altered["values"]["size"] = json!("50Gi");
-    altered["plan_id"] = json!(plan_id);
-    let (refusal, failed) = harness.call(&token, "apply_app", altered).await;
+    let (refusal, failed) = apply(&harness, &token, &altered, &plan_id).await;
     assert!(failed, "{refusal}");
-    assert_eq!(refusal["error"], "refused");
-    assert!(harness.apps.stored("main").is_none());
+    assert!(
+        harness.apps.stored("main").is_none(),
+        "an approval holds for the planned change only"
+    );
 
-    let mut planned = change;
-    planned["plan_id"] = json!(plan_id);
-    let (applied, failed) = harness.call(&token, "apply_app", planned).await;
+    let (applied, failed) = apply(&harness, &token, &change, &plan_id).await;
     assert!(!failed, "{applied}");
     assert_eq!(applied["applied"], true);
     let stored = harness.apps.stored("main").unwrap();
@@ -447,6 +576,301 @@ async fn applies_only_the_change_that_was_planned() {
         stored["metadata"]["labels"]["remixcloud.com/source"],
         "direct"
     );
+    assert_eq!(
+        harness.apps.changes()[0]["state"],
+        "used",
+        "the apply uses the approval"
+    );
+}
+
+#[tokio::test]
+async fn an_approval_makes_one_change_only() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "existing", "values": { "size": "50Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    harness.apps.decide("approved");
+    harness
+        .apps
+        .edit(|kept| kept["usedAt"] = json!("2026-12-17T10:20:00.000Z"));
+    let (raced, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(failed, "{raced}");
+    assert!(
+        raced["message"].as_str().unwrap().contains("used already"),
+        "{raced}"
+    );
+    harness.apps.decide("used");
+    let (again, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(failed, "{again}");
+    assert!(
+        again["message"].as_str().unwrap().contains("used already"),
+        "{again}"
+    );
+    assert_eq!(
+        harness.apps.stored("existing").unwrap()["spec"]["size"],
+        "10Gi"
+    );
+}
+
+#[tokio::test]
+async fn a_declined_or_expired_approval_applies_nothing() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "existing", "values": { "size": "50Gi" } });
+    for state in ["declined", "expired"] {
+        let planned = plan(&harness, &token, &change).await;
+        assert_eq!(planned["action"], "change");
+        assert!(planned["price"]["change_eur_month"].as_f64().unwrap() > 0.0);
+        let plan_id = planned["plan_id"].as_str().unwrap();
+        assert!(plan_id.starts_with("a1."), "{plan_id}");
+        harness.apps.decide(state);
+        let (refusal, failed) = apply(&harness, &token, &change, plan_id).await;
+        assert!(failed, "{refusal}");
+        assert_eq!(refusal["error"], "refused");
+        let message = refusal["message"].as_str().unwrap();
+        assert!(message.contains(state), "{state}: {message}");
+        assert_eq!(
+            harness.apps.stored("existing").unwrap()["spec"]["size"],
+            "10Gi"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_approval_for_another_change_is_refused() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "main", "values": { "size": "20Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    harness.apps.decide("approved");
+    harness
+        .apps
+        .edit(|kept| kept["plan"] = json!("x".repeat(43)));
+    let (refusal, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(failed, "{refusal}");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .contains("doesn't fit the change"),
+        "{refusal}"
+    );
+    assert!(harness.apps.stored("main").is_none());
+}
+
+#[tokio::test]
+async fn a_used_approval_says_so_after_its_create() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "main", "values": { "size": "20Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    harness.apps.decide("approved");
+    let (applied, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(!failed, "{applied}");
+    let (again, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(failed, "{again}");
+    assert!(
+        again["message"].as_str().unwrap().contains("used already"),
+        "{again}"
+    );
+}
+
+#[tokio::test]
+async fn a_declined_approval_says_so_after_the_app_moved() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "existing", "values": { "size": "50Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    harness.apps.decide("declined");
+    harness
+        .apps
+        .edit_app("existing", |app| app["spec"]["replicas"] = json!(3));
+    let (refusal, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(failed, "{refusal}");
+    assert!(
+        refusal["message"].as_str().unwrap().contains("declined"),
+        "{refusal}"
+    );
+    assert_eq!(
+        harness.apps.stored("existing").unwrap()["spec"]["size"],
+        "10Gi"
+    );
+}
+
+#[tokio::test]
+async fn an_approval_holds_through_a_status_update() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "existing", "values": { "size": "50Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    harness.apps.decide("approved");
+    harness.apps.edit_app("existing", |_| {});
+    let (applied, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(!failed, "{applied}");
+    assert_eq!(
+        harness.apps.stored("existing").unwrap()["spec"]["size"],
+        "50Gi"
+    );
+}
+
+#[tokio::test]
+async fn a_status_write_before_the_write_still_applies_the_change_once() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "existing", "values": { "size": "50Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    harness.apps.decide("approved");
+    harness
+        .apps
+        .on_use(|apps| apps.edit_app("existing", |_| {}));
+    let (applied, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(!failed, "{applied}");
+    assert_eq!(applied["applied"], true);
+    let stored = harness.apps.stored("existing").unwrap();
+    assert_eq!(stored["spec"]["size"], "50Gi");
+    assert_eq!(stored["spec"]["replicas"], 2);
+    assert_eq!(harness.apps.changes().len(), 1);
+    assert_eq!(harness.apps.changes()[0]["state"], "used");
+}
+
+#[tokio::test]
+async fn a_settings_change_before_the_write_applies_nothing_and_says_so() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "existing", "values": { "size": "50Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    harness.apps.decide("approved");
+    harness.apps.on_use(|apps| {
+        apps.edit_app("existing", |app| app["spec"]["replicas"] = json!(3));
+    });
+    let (refusal, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(failed, "{refusal}");
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains("approval was used"), "{message}");
+    assert!(message.contains("settings changed"), "{message}");
+    let stored = harness.apps.stored("existing").unwrap();
+    assert_eq!(stored["spec"]["size"], "10Gi");
+    assert_eq!(stored["spec"]["replicas"], 3);
+}
+
+#[tokio::test]
+async fn a_name_taken_before_the_write_applies_nothing_and_says_so() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "main", "values": { "size": "20Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    harness.apps.decide("approved");
+    harness.apps.on_use(|apps| {
+        apps.put(
+            "main",
+            json!({
+                "apiVersion": "apps.cozystack.io/v1alpha1",
+                "kind": "Postgres",
+                "metadata": { "name": "main" },
+                "spec": { "size": "5Gi" },
+            }),
+        );
+    });
+    let (refusal, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(failed, "{refusal}");
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains("approval was used"), "{message}");
+    assert!(message.contains("was made"), "{message}");
+    assert_eq!(harness.apps.stored("main").unwrap()["spec"]["size"], "5Gi");
+}
+
+#[tokio::test]
+async fn an_approval_fails_once_the_settings_change() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "existing", "values": { "size": "50Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    harness.apps.decide("approved");
+    harness
+        .apps
+        .edit_app("existing", |app| app["spec"]["replicas"] = json!(3));
+    let (refusal, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(failed, "{refusal}");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .contains("doesn't fit the change"),
+        "{refusal}"
+    );
+    assert_eq!(
+        harness.apps.stored("existing").unwrap()["spec"]["size"],
+        "10Gi"
+    );
+}
+
+#[tokio::test]
+async fn a_change_that_lowers_the_price_applies_from_the_chat() {
+    let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "existing", "values": { "replicas": 1 } });
+    let planned = plan(&harness, &token, &change).await;
+    assert!(
+        planned["price"]["change_eur_month"].as_f64().unwrap() < 0.0,
+        "{planned}"
+    );
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    assert!(plan_id.starts_with("p1."), "{plan_id}");
+    assert!(planned["approval"].is_null());
+    assert!(
+        harness.apps.changes().is_empty(),
+        "no approval is asked for"
+    );
+    let (applied, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(!failed, "{applied}");
+    assert_eq!(
+        harness.apps.stored("existing").unwrap()["spec"]["replicas"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_change_that_keeps_the_price_applies_from_the_chat() {
+    let harness = Harness::start().await;
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "existing", "values": { "size": "10Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    assert_eq!(planned["price"]["change_eur_month"], 0.0);
+    let plan_id = planned["plan_id"].as_str().unwrap();
+    assert!(plan_id.starts_with("p1."), "{plan_id}");
+    let (applied, failed) = apply(&harness, &token, &change, plan_id).await;
+    assert!(!failed, "{applied}");
+}
+
+#[tokio::test]
+async fn a_change_that_raises_the_bill_waits_while_approvals_are_closed() {
+    let harness = Harness::start().await;
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "main", "values": { "size": "20Gi" } });
+    let planned = plan(&harness, &token, &change).await;
+    assert!(planned["plan_id"].is_null(), "{planned}");
+    assert_eq!(planned["approval"]["available"], false);
+    assert!(planned["next"].as_str().unwrap().contains("dashboard"));
 }
 
 #[tokio::test]

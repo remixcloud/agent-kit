@@ -103,7 +103,7 @@ pub struct Apply {
     pub name: String,
     /// The same values you passed to `plan_app`.
     pub values: Map<String, Value>,
-    /// The `plan_id` that `plan_app` returned.
+    /// The `plan_id` that `plan_app` returned. One that waits for an approval in the panel holds for an hour, any other for 15 minutes.
     pub plan_id: String,
     pub tenant: Option<String>,
     /// The project's name from `list_projects`. Leave it out for the organization's first project.
@@ -288,14 +288,14 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "plan_app",
             "Plan a change",
-            "Checks a new app or a change with the platform without making it, and prices it. Returns what changes, the monthly price before and after, and a plan_id. Always show the person the price change in plain words and wait for their yes before apply_app. For an app the repo manages it prices the change and names the file to edit instead of giving a plan_id.",
+            "Checks a new app or a change with the platform without making it, and prices it. Returns what changes, the monthly price before and after, and a plan_id. Always show the person the price change in plain words. A change that raises the monthly price, such as a new app or a bigger size, also returns an approval link: give it to the person, an owner or an admin of the organization approves it there in the panel with a code from their authenticator app, and call apply_app once they say they did. Any other change needs the person's yes in the chat before apply_app. For an app the repo manages it prices the change and names the file to edit instead of giving a plan_id. A part of another app, such as a container server's disk, is refused: plan the change on that app.",
             schema::<Change>(),
             READ,
         ),
         spec(
             "apply_app",
             "Apply a planned change",
-            "Makes a change that plan_app priced, directly in the tenant. Pass the same kind, name and values, and the plan_id. Only after the person said yes to the price. Prefer the repo path (write_app_file) when the person has a connected repo and a checkout.",
+            "Makes a change that plan_app priced, directly in the tenant. Pass the same kind, name and values, and the plan_id. A change that raises the monthly price applies only once it is approved in the panel, at the link plan_app gave, and an approval is good for one change. Any other change applies only after the person said yes to the price in the chat. Prefer the repo path (write_app_file) when the person has a connected repo and a checkout.",
             schema::<Apply>(),
             WRITE,
         ),

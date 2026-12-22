@@ -5,7 +5,8 @@ On the direct path, pass the same `kind`, `name` and `spec` to `plan_app` and
 `apply_app`, and leave out the label.
 
 The sizes here are small starting points. Use the sizes `describe_kind` lists
-for the tenant, and always show the price from `plan_app` first.
+for the tenant, and always show the price first, from `plan_app` or
+`write_app_file`.
 
 ## A Postgres database
 

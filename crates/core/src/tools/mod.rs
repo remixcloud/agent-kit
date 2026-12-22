@@ -213,6 +213,7 @@ pub fn outcome(result: Result<Value, Error>) -> Outcome {
                 Error::Refused(_) => "refused".into(),
                 Error::Input(_) => "invalid_input".into(),
                 Error::SignedOut | Error::SignIn(_) => "sign_in".into(),
+                Error::Account(_) => "account".into(),
                 _ => "error".into(),
             };
             Outcome {

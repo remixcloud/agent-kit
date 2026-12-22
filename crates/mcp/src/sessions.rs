@@ -1,8 +1,10 @@
 //! Sessions for verified callers, their token exchanged for the cluster and the portal.
 //!
-//! The caller's own token never leaves this server. Exchanged tokens
-//! stay in memory, keyed by a hash of the caller's token, each until
-//! shortly before it expires. A failed exchange is never kept.
+//! The caller's own token never leaves this server. Exchanged tokens stay
+//! in memory, keyed by a hash of the caller's token, for a minute at most and
+//! never past shortly before they expire. A failed exchange is never kept.
+//! So an agent whose person removes it on the Agents page is refused within
+//! a minute: the realm ended its sessions, and the next exchange fails.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,7 +13,7 @@ use http::request::Parts;
 use parking_lot::Mutex;
 use remix_core::Error as CoreError;
 use remix_core::config::{CLUSTER_AUDIENCE, PORTAL_AUDIENCE};
-use remix_core::identity::{Person, read_claims};
+use remix_core::identity::Person;
 use remix_core::mcp::Sessions;
 use remix_core::oidc::{Secret, Tokens};
 use remix_core::plan::{PlanKey, now};
@@ -25,6 +27,9 @@ use crate::realm::Realm;
 
 /// Seconds before its expiry at which a cached token is dropped.
 const MARGIN: u64 = 30;
+
+/// Seconds a cached token serves at most before the realm is asked again.
+const HOLD: u64 = 60;
 
 /// An address and the HTTP client that reaches it.
 pub struct Endpoint {
@@ -134,7 +139,7 @@ impl RemoteSessions {
             tracing::warn!(audience, reason = %error, "token exchange failed");
         })?;
         Ok(Lease {
-            until: find_until(&tokens, caller.claims.exp),
+            until: find_until(&tokens, caller.customer.claims().exp, now()),
             token: tokens.access_token,
         })
     }
@@ -149,7 +154,7 @@ impl RemoteSessions {
 
     /// A session for the caller with their exchanged tokens.
     fn open(&self, caller: &Caller, tokens: Exchanged) -> Session {
-        let person = find_person(caller, &tokens.cluster.token);
+        let person = Person::from_customer(&caller.customer);
         let cluster = Cluster {
             http: self.cluster.http.clone(),
             base: self.cluster.base.clone(),
@@ -175,26 +180,16 @@ impl Sessions for RemoteSessions {
     }
 }
 
-/// When a cached token stops serving: shortly before it, or the caller's own, expires.
-fn find_until(tokens: &Tokens, caller: u64) -> u64 {
+/// When a cached token stops serving: a minute after `moment`,
+/// or shortly before it, or the caller's own, expires, whichever comes first.
+fn find_until(tokens: &Tokens, caller: u64, moment: u64) -> u64 {
     let first = match caller {
         0 => tokens.expires_at,
         caller => tokens.expires_at.min(caller),
     };
-    first.saturating_sub(MARGIN)
-}
-
-/// The person behind the caller's token. Their groups come from that token,
-/// or, when it carries none, from the cluster token the realm just issued them.
-fn find_person(caller: &Caller, cluster: &str) -> Person {
-    if !caller.claims.groups.is_empty() {
-        return Person::from_claims(&caller.claims);
-    }
-    let mut claims = caller.claims.clone();
-    if let Ok(issued) = read_claims(cluster) {
-        claims.groups = issued.groups;
-    }
-    Person::from_claims(&claims)
+    first
+        .saturating_sub(MARGIN)
+        .min(moment.saturating_add(HOLD))
 }
 
 #[cfg(test)]
@@ -211,15 +206,22 @@ mod tests {
 
     #[test]
     fn a_token_serves_until_shortly_before_the_first_expiry() {
-        assert_eq!(find_until(&tokens(1000), 2000), 970);
-        assert_eq!(find_until(&tokens(1000), 800), 770);
-        assert_eq!(find_until(&tokens(1000), 0), 970);
-        assert_eq!(find_until(&tokens(10), 0), 0);
+        assert_eq!(find_until(&tokens(1000), 2000, 950), 970);
+        assert_eq!(find_until(&tokens(1000), 800, 750), 770);
+        assert_eq!(find_until(&tokens(1000), 0, 950), 970);
+        assert_eq!(find_until(&tokens(10), 0, 0), 0);
         let lease = Lease {
             token: String::new(),
             until: 970,
         };
         assert!(lease.serves(969));
         assert!(!lease.serves(970));
+    }
+
+    #[test]
+    fn a_token_serves_a_minute_at_most() {
+        assert_eq!(find_until(&tokens(1300), 0, 1000), 1060);
+        assert_eq!(find_until(&tokens(1300), 1200, 1000), 1060);
+        assert_eq!(find_until(&tokens(1050), 0, 1000), 1020);
     }
 }

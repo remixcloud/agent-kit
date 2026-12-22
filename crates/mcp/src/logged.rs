@@ -70,7 +70,7 @@ fn hash_subject(context: &RequestContext<RoleServer>) -> String {
         .extensions
         .get::<Parts>()
         .and_then(|parts| parts.extensions.get::<Caller>())
-        .map(|caller| caller.claims.sub.as_str())
+        .map(|caller| caller.customer.claims().sub.as_str())
         .unwrap_or_default();
     Sha256::digest(subject.as_bytes())
         .iter()

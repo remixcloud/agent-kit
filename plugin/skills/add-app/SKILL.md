@@ -35,28 +35,37 @@ sizes and how it is priced.
 
 ## 3. Show the price, then wait
 
-Call `plan_app` with the kind, the name and the settings. Tell the person, for
-example:
-
-> This adds a Postgres database called "main" with half a processor, 1 GB of
-> memory and 20 GB of storage. It costs about €X a month, without VAT,
-> billed by the hour. Shall I go ahead?
-
-Use the exact amount `plan_app` gives. If it reports the quota or a limit is
-reached, say so and offer a smaller size or removing something. Do nothing
-until they say yes.
-
-## 4. Create it
-
 Check the path with `deploy_status`:
 
 - **The repo is connected and you have its checkout:** call `write_app_file`
-  with the same settings, write the file it returns (for example
-  `deploy/postgres-main.yaml`), then commit and push or open a pull request,
-  as the `deploy-from-git` skill says.
-- **Otherwise:** call `apply_app` with the same settings and the plan ID.
-  If the plan expired (15 minutes) or you changed anything, plan again and
-  show the new price.
+  with the kind, the name and the settings. It checks them with RemixCloud,
+  gives the monthly price, and writes or returns the file (for example
+  `deploy/postgres-main.yaml`).
+- **Otherwise:** call `plan_app` with the kind, the name and the settings. A
+  new app raises the monthly price, so it also gives a link where the person
+  approves the app in the panel.
+
+Tell the person, for example:
+
+> This adds a Postgres database called "main" with half a processor, 1 GB of
+> memory and 20 GB of storage. It costs about €X a month, without VAT,
+> billed by the hour. To go ahead, approve it here with a code from your
+> authenticator app: [the link]
+
+On the repo path, end with "Shall I go ahead?" instead.
+
+Use the exact amount the tool gives. If it reports the quota or a limit is
+reached, say so and offer a smaller size or removing something. Do nothing
+until they approved it in the panel, or said yes on the repo path.
+
+## 4. Create it
+
+- **The repo path:** commit the file, then push or open a pull request, as
+  the `deploy-from-git` skill says. Their merge is the approval.
+- **The direct path:** once the person says they approved it, call
+  `apply_app` with the same settings and the plan ID. If it answers that
+  nobody approved it yet, give them the link again. If the plan expired (an
+  hour) or you changed anything, plan again and give them the new link.
 
 ## 5. Wait for it, then tell the person
 

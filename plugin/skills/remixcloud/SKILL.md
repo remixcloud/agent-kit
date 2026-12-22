@@ -50,8 +50,12 @@ its **path**.
    goes live a few minutes after it reaches the connected branch. See the
    `deploy-from-git` skill.
 2. **The direct path.** In a project with no connected repo, or when you have
-   no checkout: `plan_app`, show the price, wait for a yes, then `apply_app`
-   with the plan ID.
+   no checkout: `plan_app`, then show the price. A change that raises the
+   monthly price, such as a new app or a bigger size, comes with a link: the
+   person approves it there, in the panel, with a code from their
+   authenticator app, and you call `apply_app` with the plan ID once they say
+   they did. Any other change applies with `apply_app`
+   after their yes in the chat.
 
 A project that deploys from a repo takes everything from the repo. There the
 tools read and price, but never apply or delete: they name the file to edit,
@@ -96,10 +100,15 @@ that does the same. Give the person that link. Never guess.
 
 ## Rules
 
-1. **Price first.** Before any create or resize, get the monthly price from
-   `plan_app`, tell the person in plain words, and wait for their yes. A plan
-   lasts 15 minutes and only for the exact settings planned; plan again after
-   any change or delay.
+1. **Price first.** Before any create or resize, get the monthly price, tell
+   the person in plain words, and wait for their approval. On the direct path
+   `plan_app` gives the price. When the change raises the monthly price it
+   also gives a link, and the person approves the change there, in the
+   panel, with a code from their authenticator app, never in the chat; only
+   an owner or an admin of the organization can. Any other change needs their yes in the chat. A plan waiting for its
+   approval lasts an hour, any other plan 15 minutes, each only for the exact
+   settings planned; plan again after any change or delay. On the repo path
+   `write_app_file` gives the price, and the person's merge is the approval.
 2. **Deletes are typed.** Deleting an app deletes its data. Only the nightly
    backups stay, for 30 days. Say so, then ask the person to type the app's
    exact name. Pass that name to `delete_app`. On the repo path, a delete is a

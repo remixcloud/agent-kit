@@ -44,8 +44,12 @@ live within a few minutes.
 1. **Change apps through this repo.** An app with the path `repo` changes only
    through its file. Never change it with `apply_app`; the next deploy would
    undo it. Apps the repo does not manage use `plan_app` then `apply_app`.
-2. **Price first.** Before adding or resizing an app, run `plan_app`, tell me
-   the monthly price, and wait for my yes. Put the price in the pull request.
+2. **Price first.** Before adding or resizing an app, tell me the monthly
+   price and wait for my yes: `write_app_file` gives it for a file in this
+   repo. Put the price in the pull request; my merge is my approval. For an
+   app the repo does not manage, `plan_app` gives the price, and a change
+   that raises it comes with a link where I approve it in the panel before
+   you call `apply_app`.
 3. **Deletes are typed.** Removing a file deletes that app and its data when
    merged; only the nightly backups stay, for 30 days. Tell me, and ask me to
    type the app's name before you remove its file.

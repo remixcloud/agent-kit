@@ -418,17 +418,20 @@ pub fn render_plan(value: &Value, palette: Palette, hint: bool) -> String {
             tone
         )),
     ));
+    if price.get("largest_after_eur_month").is_some() {
+        out.push_str(&format!(
+            "Largest size   {} -> {}\n",
+            format_euros(&price["largest_before_eur_month"]),
+            palette.emphasize(&format_euros(&price["largest_after_eur_month"])),
+        ));
+    }
     if let Some(units) = describe_units(&price["units_after"]) {
         out.push_str(&format!("Declares       {units}\n"));
     }
     out.push_str(&format!(
         "{}\n",
         palette.paint(
-            &format!(
-                "{}. {}",
-                stringify(&price["how"]),
-                stringify(&price["note"])
-            ),
+            &format!("{} {}", stringify(&price["how"]), stringify(&price["note"])),
             SLATE
         )
     ));
@@ -446,6 +449,23 @@ pub fn render_plan(value: &Value, palette: Palette, hint: bool) -> String {
         ));
         return out;
     }
+    let approval = &value["approval"];
+    if approval["needed"] == true && value["plan_id"].is_null() {
+        out.push_str(
+            "This change raises the monthly price, so an owner or an admin approves it in the panel, and approvals there aren't open to the CLI yet. Make the change in the dashboard instead.",
+        );
+        return out;
+    }
+    if let Some(link) = approval["link"].as_str() {
+        out.push_str(&format!(
+            "Approve it at  {}\n{}\n",
+            palette.emphasize(link),
+            palette.paint(
+                "It raises the monthly price, so an owner or an admin of the organization approves it in the panel, with a code from their authenticator app, before it applies.",
+                SLATE
+            )
+        ));
+    }
     if let Some(plan) = value["plan_id"].as_str() {
         out.push_str(&format!(
             "Plan ID        {} (good for {} minutes)",
@@ -453,8 +473,13 @@ pub fn render_plan(value: &Value, palette: Palette, hint: bool) -> String {
             stringify(&value["expires_in_minutes"])
         ));
         if hint {
+            let first = if approval["link"].is_string() {
+                "Once it is approved, apply it"
+            } else {
+                "Apply it"
+            };
             out.push_str(&format!(
-                "\n\nApply it with the same settings:\n  remix apply {}/{} ... --plan {plan}",
+                "\n\n{first} with the same settings:\n  remix apply {}/{} ... --plan {plan}",
                 stringify(&value["kind"]).to_lowercase(),
                 stringify(&value["name"])
             ));
@@ -744,6 +769,41 @@ mod tests {
             text.contains("remix apply postgres/main ... --plan p1.9.abc"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_plan_that_raises_the_bill_shows_where_to_approve_it() {
+        let value = json!({
+            "plan_id": "a1.9.7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e01.abc", "action": "create", "kind": "Postgres", "name": "main", "tenant": "acme",
+            "price": {"before_eur_month": 0.0, "after_eur_month": 40.0, "change_eur_month": 40.0, "how": "units", "note": "estimate"},
+            "approval": {"needed": true, "id": "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e01", "link": "https://app.example/orgs/o/changes/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e01"},
+            "warnings": [], "expires_in_minutes": 60,
+        });
+        let text = render("plan_app", &value, Palette::none());
+        assert!(
+            text.contains("Approve it at  https://app.example/orgs/o/changes/"),
+            "{text}"
+        );
+        assert!(text.contains("(good for 60 minutes)"), "{text}");
+        assert!(
+            text.contains("Once it is approved, apply it with the same settings:"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_plan_whose_approval_is_not_open_names_the_dashboard() {
+        let value = json!({
+            "action": "create", "kind": "Postgres", "name": "main", "tenant": "acme",
+            "price": {"before_eur_month": 0.0, "after_eur_month": 40.0, "change_eur_month": 40.0},
+            "approval": {"needed": true, "available": false},
+        });
+        let text = render("plan_app", &value, Palette::none());
+        assert!(
+            text.contains("Make the change in the dashboard instead."),
+            "{text}"
+        );
+        assert!(!text.contains("--plan"));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::identity::Rejection;
+
 /// What can go wrong anywhere in the core.
 #[derive(Debug, Error)]
 pub enum Error {
@@ -23,6 +25,9 @@ pub enum Error {
 
     #[error("not signed in, run `remix login` or connect the MCP server again")]
     SignedOut,
+
+    #[error(transparent)]
+    Account(#[from] Rejection),
 
     #[error("{status} from {service}: {message}")]
     Api {
@@ -51,5 +56,10 @@ impl Error {
     /// True when the API answered that the thing does not exist.
     pub fn is_missing(&self) -> bool {
         matches!(self, Error::Api { status: 404, .. })
+    }
+
+    /// True when the API refused a write that another write raced, or a name already taken.
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Error::Api { status: 409, .. })
     }
 }

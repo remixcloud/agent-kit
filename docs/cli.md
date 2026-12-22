@@ -20,10 +20,12 @@ a local MCP server.
 remix login
 ```
 
-Your browser opens RemixCloud's sign-in page. Sign in as you do for the
-dashboard, with your two-step sign-in. When the page says "Signed in", close
-the tab and go back to your terminal. If the browser does not open, `remix`
-prints the address to open yourself.
+Your browser opens RemixCloud's sign-in page. Choose **Continue with
+RemixCloud** and sign in as you do for the dashboard, with your two-step
+sign-in. When the page says "Signed in", close the tab and go back to your
+terminal. If the browser does not open, `remix` prints the address to open
+yourself. You can sign in only with your RemixCloud account; see
+[who can sign in](README.md#who-can-sign-in).
 
 On a machine without a browser, such as a server you reach over SSH:
 
@@ -122,12 +124,26 @@ remix apply postgres/main --set storage.size=20Gi --plan <id>
 ```
 
 Pass `remix apply` the same settings as `remix plan`. It applies only if the
-change still matches the plan and the plan is less than 15 minutes old. A
-plan ID made by the CLI works only with the CLI on the same machine.
+change still matches the plan. A plan ID made by the CLI works only with the
+CLI on the same machine.
 
-In a terminal, `remix apply` without `--plan` plans the change, shows the
-price and asks `Apply? [y/N]`. When it cannot ask, for example in a script,
-it stops and tells you to run `remix plan` first.
+When the change raises your monthly price, such as a new app or a bigger
+size, `remix plan` also prints a link to the panel. Open it, check the
+change and its price, and approve it there with a code from your
+authenticator app; an owner or an admin of your organization approves. `remix apply` applies the change only after that
+approval, within the hour, and only once. You apply any other change with
+its plan ID within 15 minutes.
+
+These checks happen on your computer, with your own sign-in. An agent that
+can run commands there holds that sign-in too, so it could change your apps
+without them. We can hold an agent to the approval only when it connects
+through the RemixCloud MCP server.
+
+In a terminal, `remix apply` without `--plan` plans the change and shows the
+price. For a change that raises your bill, it prints the link and waits until
+you approve the change in the panel and press Enter. For any other change,
+it asks `Apply? [y/N]`. When it cannot ask, for example in a script, it stops
+and tells you to run `remix plan` first.
 
 `remix delete` and `remix domains remove` ask you to type the name in a
 terminal when you leave out `--confirm`.
@@ -173,7 +189,7 @@ everything again every 10 seconds.
 | ↑ ↓ or j k | Selects an app |
 | Enter | Shows the app's conditions and settings |
 | s, x, R | Starts, stops or restarts the selected server, after you say yes |
-| p | Plans a change to the selected app: type one `path=value`, see the price, then say yes or no |
+| p | Plans a change to the selected app: type one `path=value`, see the price, then say yes or no. A change that raises your bill shows a link: approve it in the panel before you say yes |
 | Tab | Shows the next project |
 | r | Reads everything again now |
 | q or Esc | Quits |

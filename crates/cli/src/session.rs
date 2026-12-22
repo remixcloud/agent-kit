@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use remix_core::Error;
 use remix_core::config::Endpoints;
-use remix_core::identity::{Person, read_claims};
+use remix_core::identity::{Customer, Person, read_claims};
 use remix_core::plan::PlanKey;
 use remix_core::portal::PortalClient;
 use remix_core::repo::find_root;
@@ -190,10 +190,11 @@ impl Source {
         Ok(())
     }
 
-    /// A session from a fresh sign-in.
+    /// A session from a fresh sign-in. A sign-in of any account but a customer's,
+    /// such as one kept from before the kit refused it, opens none.
     fn open_login(&self, login: &Login, cluster: reqwest::Client) -> Result<Session, Error> {
         let access = login.fresh_token().ok_or(Error::SignedOut)?;
-        let person = Person::from_claims(&read_claims(access)?);
+        let person = Person::from_customer(&Customer::check(read_claims(access)?)?);
         let base = parse_base(self.overrides.cluster.as_deref().unwrap_or(&login.cluster))?;
         let portal = self.connect_portal(&login.portal, &login.panel, access)?;
         let cluster = Cluster {

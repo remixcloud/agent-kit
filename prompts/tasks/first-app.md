@@ -18,8 +18,10 @@ Please:
 2. Ask me any questions you need, one at a time, in plain words.
 3. Suggest the smallest setup that does the job, and explain each part in
    one sentence.
-4. Tell me the monthly price from `plan_app` for each part, and the total,
-   before you create anything. Wait for my yes.
+4. Tell me the monthly price of each part, and the total, before you create
+   anything. If you create the apps directly, give me the link `plan_app`
+   gives for each part, and wait until I approve them in the panel.
+   Otherwise wait for my yes.
 5. If my repo is connected to RemixCloud and you can work in it, add the app
    files there and open a pull request I can merge. Otherwise create the
    apps directly.

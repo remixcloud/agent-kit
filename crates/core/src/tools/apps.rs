@@ -6,14 +6,16 @@ use super::access::{may_change, not_repo};
 use super::specs::{
     Apply, Change, Delete, DescribeKind, InTenant, ListApps, OneApp, PowerServer, WriteFile,
 };
-use super::{Place, Session, parse};
+use super::{Place, Scope, Session, parse};
 use crate::Error;
 use crate::app::{App, Source, build_object, canonical, merge};
-use crate::apps::Kind;
+use crate::apps::{AppsClient, Kind, Written};
 use crate::config::{DEPLOY_FOLDER, SOURCE_LABEL};
 use crate::names::check_app;
-use crate::plan::{self, Change as Planned, PLAN_LIFETIME};
-use crate::price::{Estimate, estimate, estimate_app};
+use crate::plan::{
+    self, APPROVAL_LIFETIME, Approval, Change as Planned, Consent, PLAN_LIFETIME, Waiting,
+};
+use crate::price::{Estimate, estimate, estimate_app, part_of};
 use crate::repo;
 
 pub async fn list_kinds(session: &Session, input: Value) -> Result<Value, Error> {
@@ -140,6 +142,9 @@ pub async fn plan_app(session: &Session, input: Value) -> Result<Value, Error> {
     let apps = session.apps_at(&scope.namespace);
     let kind = apps.find_kind(&args.kind).await?;
     let current = apps.get(&kind, &args.name).await?;
+    if let Some(app) = &current {
+        refuse_part(&kind, app)?;
+    }
     let draft = Draft::new(
         &kind,
         &args.name,
@@ -160,7 +165,7 @@ pub async fn plan_app(session: &Session, input: Value) -> Result<Value, Error> {
         .as_ref()
         .map(|app| estimate_app(&kind.kind, &app.labels, &app.values))
         .unwrap_or_default();
-    let after = estimate(&kind.kind, &after_values);
+    let after = estimate_app(&kind.kind, &draft.labels, &after_values);
     let mut answer = json!({
         "action": if current.is_some() { "change" } else { "create" },
         "kind": kind.kind,
@@ -182,15 +187,53 @@ pub async fn plan_app(session: &Session, input: Value) -> Result<Value, Error> {
         );
         return Ok(answer);
     }
-    let plan_id = session.plans.sign(
-        &draft.change(&session.person.subject, &scope.namespace),
-        plan::now(),
+    let planned = draft.change(&session.person.subject, &scope.namespace);
+    if !raises_bill(current.is_none(), &before, &after) {
+        answer["plan_id"] = json!(session.plans.sign(&planned, plan::now()));
+        answer["expires_in_minutes"] = json!(PLAN_LIFETIME / 60);
+        answer["next"] = json!(
+            "This change doesn't raise the monthly price. Tell the person what it changes and the monthly price change, in plain words, and ask for a yes. Then call apply_app with the same kind, name and values and this plan_id."
+        );
+        return Ok(answer);
+    }
+    let asked = Asked {
+        scope: &scope,
+        current: current.as_ref(),
+        draft: &draft,
+        after: &answer["values"],
+        planned: &planned,
+    };
+    let approval = match ask_approval(session, &asked).await {
+        Ok(approval) => approval,
+        Err(Error::NotAvailable { .. }) => {
+            answer["approval"] = json!({ "needed": true, "available": false });
+            answer["next"] = json!(
+                "This change raises the monthly price, so an owner or an admin of the organization approves it in the panel, and approvals in the panel aren't open to this agent yet. Nothing was changed. Tell the person the monthly price change in plain words, and that they can make the change themselves in the dashboard."
+            );
+            return Ok(answer);
+        }
+        Err(error) => return Err(error),
+    };
+    let id = approval["id"].as_str().unwrap_or_default();
+    let link = approval["link"].as_str().unwrap_or_default();
+    let digest = approval["plan"].as_str().unwrap_or_default();
+    let signed = Approval { id, digest };
+    answer["plan_id"] = json!(
+        session
+            .plans
+            .sign_for_portal(&planned, &signed, plan::now())?
     );
-    answer["plan_id"] = json!(plan_id);
-    answer["expires_in_minutes"] = json!(PLAN_LIFETIME / 60);
-    answer["next"] = json!(
-        "Tell the person what this creates or changes and the monthly price change, in plain words, and ask for a yes. Then call apply_app with the same kind, name and values and this plan_id."
-    );
+    answer["expires_in_minutes"] = json!(APPROVAL_LIFETIME / 60);
+    answer["approval"] = json!({
+        "needed": true,
+        "id": id,
+        "link": link,
+        "expires_at": approval["expiresAt"],
+    });
+    answer["next"] = json!(format!(
+        "This change raises the monthly price, so the person approves it in the panel, not in the chat. Tell them what it creates or changes and the monthly price change, in plain words, and give them this link to approve it: {link} . Only an owner or an admin of the organization can approve it, with a code from their authenticator app, within {} minutes. Once they say they approved it, call apply_app with the same kind, name and values and this plan_id. The approval is good for this one change. If they decline it, nothing changes.",
+        APPROVAL_LIFETIME / 60
+    ));
     Ok(answer)
 }
 
@@ -205,6 +248,7 @@ pub async fn apply_app(session: &Session, input: Value) -> Result<Value, Error> 
     let current = apps.get(&kind, &args.name).await?;
     if let Some(app) = &current {
         not_repo(app)?;
+        refuse_part(&kind, app)?;
     }
     let draft = Draft::new(
         &kind,
@@ -213,18 +257,22 @@ pub async fn apply_app(session: &Session, input: Value) -> Result<Value, Error> 
         &args.values,
         &scope.namespace,
     );
-    session.plans.verify(
-        &args.plan_id,
-        &draft.change(&session.person.subject, &scope.namespace),
-        plan::now(),
-    )?;
-    let written = match &current {
-        Some(_) => {
-            apps.replace(&kind, &args.name, &draft.object, false)
-                .await?
+    let planned = draft.change(&session.person.subject, &scope.namespace);
+    let standing = match session.plans.verify(&args.plan_id, &planned, plan::now())? {
+        Consent::Chat if current.is_none() => {
+            return Err(Error::Refused(
+                "a new app raises the monthly price, so the person approves it in the panel; plan it again with plan_app, which gives the link".into(),
+            ));
         }
-        None => apps.create(&kind, &draft.object, false).await?,
+        Consent::Chat => Standing::Chat,
+        Consent::Portal(waiting) => {
+            check_approved(session, &waiting, &planned).await?;
+            write_draft(&apps, &kind, &draft, Standing::Approved, true).await?;
+            use_approval(session, waiting.approval()).await?;
+            Standing::Used
+        }
     };
+    let written = write_draft(&apps, &kind, &draft, standing, false).await?;
     let app = App::from_object(&written.object);
     Ok(json!({
         "applied": true,
@@ -360,14 +408,214 @@ pub async fn power_server(session: &Session, input: Value) -> Result<Value, Erro
     Ok(json!({ "done": true, "server": args.name, "action": args.action }))
 }
 
+/// True when a change raises the monthly price: every new app, and any change that prices
+/// higher now or at the largest size its settings allow.
+fn raises_bill(creates: bool, before: &Estimate, after: &Estimate) -> bool {
+    creates || after.raises(before)
+}
+
+/// A change that raises the bill, as the portal keeps it for its approval.
+struct Asked<'plan> {
+    scope: &'plan Scope,
+    current: Option<&'plan App>,
+    draft: &'plan Draft,
+    /// The settings after the change, as the apps API filled them in.
+    after: &'plan Value,
+    planned: &'plan Planned<'plan>,
+}
+
+/// Asks the portal to keep the change for its approval. Answers its ID, its page and when it expires.
+async fn ask_approval(session: &Session, asked: &Asked<'_>) -> Result<Value, Error> {
+    let body = json!({
+        "tenant": asked.scope.tenant.short_name(),
+        "project": asked.scope.project,
+        "kind": asked.planned.kind,
+        "name": asked.planned.name,
+        "partOf": asked.draft.labels.get("app.kubernetes.io/name"),
+        "before": asked.current.map(|app| &app.values),
+        "after": asked.after,
+    });
+    session.portal.ask_change(&body).await
+}
+
+/// Refuses a direct change to a part of another app, such as a container server's disk:
+/// that app makes and bills its parts, and the next change to it would undo this one.
+fn refuse_part(kind: &Kind, app: &App) -> Result<(), Error> {
+    match part_of(&kind.kind, &app.labels) {
+        Some(owner) => Err(Error::Refused(format!(
+            "{} {} is part of a {owner}, and we bill it with that app; change the {owner} itself instead",
+            kind.kind, app.name
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Checks with the portal that an owner or an admin approved exactly this change, and that the approval holds.
+async fn check_approved(
+    session: &Session,
+    waiting: &Waiting<'_>,
+    planned: &Planned<'_>,
+) -> Result<(), Error> {
+    let found = match session.portal.change(waiting.approval()).await {
+        Ok(found) => found,
+        Err(Error::NotAvailable { .. }) => return Err(closed()),
+        Err(error) if error.is_missing() => {
+            return Err(Error::Refused(
+                "there is no approval for this plan in the panel; plan the change again".into(),
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    let decider = found["decidedBy"].as_str().unwrap_or("someone");
+    let pending = match (found["state"].as_str(), found["usable"].as_bool()) {
+        (Some("approved"), Some(true)) => false,
+        (Some("pending"), _) => true,
+        (Some("declined"), _) => {
+            return Err(Error::Refused(format!(
+                "{decider} declined this change in the panel, so nothing changed. Don't plan it again unless the person asks"
+            )));
+        }
+        (Some("used"), _) => return Err(used()),
+        _ => return Err(expired()),
+    };
+    let digest = found["plan"].as_str().unwrap_or_default();
+    if session.plans.confirm(waiting, planned, digest).is_err() {
+        return Err(Error::Refused(
+            "this approval doesn't fit the change: the app's settings or the change differ from the plan, so nothing changed. Plan the change again and give the person the new link".into(),
+        ));
+    }
+    if pending {
+        let link = found["link"].as_str().unwrap_or_default();
+        return Err(Error::Refused(format!(
+            "nobody approved this change yet, so nothing changed. Ask the person to approve it at {link} , then call apply_app again with the same plan_id"
+        )));
+    }
+    Ok(())
+}
+
+/// How many more times a write is tried after another write raced it, such as a status update.
+const RETRIES: usize = 3;
+
+/// Writes the draft. A replace that another write raced reads the app again and is tried once
+/// more while the app's settings are still the ones planned, at most [`RETRIES`] more times.
+async fn write_draft(
+    apps: &AppsClient,
+    kind: &Kind,
+    draft: &Draft,
+    standing: Standing,
+    dry_run: bool,
+) -> Result<Written, Error> {
+    let Some(before) = &draft.before else {
+        return match apps.create(kind, &draft.object, dry_run).await {
+            Err(error) if error.is_conflict() => Err(standing.taken(&draft.name)),
+            written => written,
+        };
+    };
+    let mut object = draft.object.clone();
+    for _ in 0..=RETRIES {
+        match apps.replace(kind, &draft.name, &object, dry_run).await {
+            Err(error) if error.is_conflict() => {}
+            written => return written,
+        }
+        let Some(app) = apps.get(kind, &draft.name).await? else {
+            return Err(standing.changed());
+        };
+        not_repo(&app)?;
+        refuse_part(kind, &app)?;
+        if canonical(&app.values) != *before {
+            return Err(standing.changed());
+        }
+        object = draft.rebuild(&app);
+    }
+    Err(standing.busy())
+}
+
+/// Where the consent for a write stands, which a refusal tells the agent.
+#[derive(Debug, Clone, Copy)]
+enum Standing {
+    /// The person said yes in the chat.
+    Chat,
+    /// Approved in the panel, and not used yet.
+    Approved,
+    /// Approved in the panel, and used for this change.
+    Used,
+}
+
+impl Standing {
+    /// The refusal when the app's settings changed after the plan.
+    fn changed(self) -> Error {
+        Error::Refused(match self {
+            Standing::Chat => "the app's settings changed since this change was planned, so nothing changed. Plan it again and show the person its price".into(),
+            Standing::Approved => "the app's settings changed since this change was planned, so nothing changed and the approval is still unused. Plan the change again and give the person the new link".into(),
+            Standing::Used => "the approval was used for this change, but the app's settings changed just before it was written, so nothing changed. Plan the change again and give the person the new link; they approve it again".into(),
+        })
+    }
+
+    /// The refusal when a new app's name was taken after the plan.
+    fn taken(self, name: &str) -> Error {
+        Error::Refused(match self {
+            Standing::Used => format!(
+                "the approval was used for this change, but an app named {name} was made just before this one was written, so nothing changed. Plan the change again and give the person the new link; they approve it again"
+            ),
+            _ => format!(
+                "an app named {name} was made since this change was planned, so nothing changed. Plan the change again and give the person the new link"
+            ),
+        })
+    }
+
+    /// The refusal when other writes kept racing this one.
+    fn busy(self) -> Error {
+        Error::Refused(match self {
+            Standing::Used => "the approval was used for this change, but the app kept changing while it was written, so nothing changed. Wait a minute, plan the change again and give the person the new link; they approve it again".into(),
+            _ => "the app kept changing while this change was written, so nothing changed. Wait a minute and plan the change again".into(),
+        })
+    }
+}
+
+/// Marks the approval used, so it makes this one change and no other.
+async fn use_approval(session: &Session, id: &str) -> Result<(), Error> {
+    match session.portal.use_change(id).await {
+        Ok(_) => Ok(()),
+        Err(Error::NotAvailable { .. }) => Err(closed()),
+        Err(Error::Api {
+            status: 409,
+            reason,
+            ..
+        }) if reason == "change_used" => Err(used()),
+        Err(Error::Api { status: 409, .. }) => Err(expired()),
+        Err(error) => Err(error),
+    }
+}
+
+fn closed() -> Error {
+    Error::Refused(
+        "this change raises the monthly price and needs its approval in the panel, and approvals in the panel aren't open to this agent yet; nothing changed".into(),
+    )
+}
+
+fn used() -> Error {
+    Error::Refused(
+        "this approval was used already, and an approval is good for one change; nothing changed. Plan the change again if the person wants it again".into(),
+    )
+}
+
+fn expired() -> Error {
+    Error::Refused(
+        "the approval expired, so nothing changed. Plan the change again and give the person the new link".into(),
+    )
+}
+
 /// The settings to send for a change, the object that carries them, and what a plan signs.
 struct Draft {
     values: Value,
+    labels: Map<String, Value>,
     object: Value,
     canonical: String,
-    version: String,
+    /// The canonical settings of the app when planned, or nothing for a new app.
+    before: Option<String>,
     kind: String,
     name: String,
+    namespace: String,
 }
 
 impl Draft {
@@ -390,19 +638,34 @@ impl Draft {
             &kind.kind,
             name,
             namespace,
-            labels,
+            labels.clone(),
             version.as_deref(),
             &values,
         );
+        let before = current.map(|app| canonical(&app.values));
         let canonical = canonical(&values);
         Self {
             values,
+            labels,
             object,
             canonical,
-            version: version.unwrap_or_default(),
+            before,
             kind: kind.kind.clone(),
             name: name.to_string(),
+            namespace: namespace.to_string(),
         }
+    }
+
+    /// The object to send again over `app` as it is now, with its labels and resource version.
+    fn rebuild(&self, app: &App) -> Value {
+        build_object(
+            &self.kind,
+            &self.name,
+            &self.namespace,
+            app.labels.clone(),
+            app.resource_version.as_deref(),
+            &self.values,
+        )
     }
 
     /// What a plan for this draft signs.
@@ -417,7 +680,7 @@ impl Draft {
             kind: &self.kind,
             name: &self.name,
             values: &self.canonical,
-            version: &self.version,
+            before: self.before.as_deref().unwrap_or_default(),
         }
     }
 }
@@ -436,16 +699,24 @@ fn brief(app: &App) -> Value {
     })
 }
 
-/// The monthly price before and after a change.
+/// The monthly price before and after a change, and at the largest size for an app that scales.
 fn price_change(before: &Estimate, after: &Estimate) -> Value {
-    json!({
+    let mut price = json!({
         "before_eur_month": before.monthly_eur,
         "after_eur_month": after.monthly_eur,
         "change_eur_month": round(after.monthly_eur - before.monthly_eur),
         "units_after": after.units,
         "how": after.note,
         "note": "An estimate at the unit rates, excluding VAT. Your tenant's limits still apply.",
-    })
+    });
+    if before.scales() || after.scales() {
+        price["largest_before_eur_month"] = json!(before.ceiling_eur);
+        price["largest_after_eur_month"] = json!(after.ceiling_eur);
+        price["largest_note"] = json!(
+            "What the app costs at the largest size its settings allow, such as a worker pool at its most workers. Tell the person this too."
+        );
+    }
+    price
 }
 
 /// How apps in the tenant reach this one, for the kinds whose names are known.
@@ -456,8 +727,7 @@ fn connection(kind: &Kind, name: &str) -> Value {
             "host": format!("{release}-rw"),
             "read_only_host": format!("{release}-ro"),
             "port": 5432,
-            "credentials_secret": format!("{release}-credentials"),
-            "note": "Apps in the tenant read the password from this Secret by name. Its value is in the dashboard.",
+            "note": "Connect as a user from this app's users setting. A person mints that user's password in the dashboard, on the app's Credentials tab, and sees it once, because only its hash is kept. Store it in a Secret of your own for your apps. A user that already had a password keeps it until someone mints a new one; a new user has no password until its first mint.",
         }),
         "Redis" => json!({
             "credentials_secret": format!("{release}-auth"),
@@ -552,4 +822,34 @@ fn missing(kind: &Kind, name: &str) -> Error {
 
 fn round(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind(name: &str, singular: &str) -> Kind {
+        Kind {
+            kind: name.into(),
+            plural: format!("{singular}s"),
+            singular: singular.into(),
+            verbs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn postgres_names_no_password_secret() {
+        let connect = connection(&kind("Postgres", "postgres"), "main");
+        assert_eq!(connect["host"], "postgres-main-rw");
+        assert_eq!(connect["read_only_host"], "postgres-main-ro");
+        assert!(connect.get("credentials_secret").is_none());
+        let note = connect["note"].as_str().unwrap_or_default();
+        assert!(note.contains("Credentials tab"));
+    }
+
+    #[test]
+    fn redis_names_its_auth_secret() {
+        let connect = connection(&kind("Redis", "redis"), "cache");
+        assert_eq!(connect["credentials_secret"], "redis-cache-auth");
+    }
 }

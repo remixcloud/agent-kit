@@ -1,4 +1,5 @@
-//! The portal API: organizations, people, domains, the git connection, usage and invoices.
+//! The portal API: organizations, people, domains, the git connection, usage, invoices,
+//! and the approvals of changes that raise the bill.
 //!
 //! Its token is a panel token (`rcp_`, `rco_`) or a Keycloak token for audience `remixcloud-api`.
 //! Routes that are not live yet answer `Error::NotAvailable` with the panel page that does it.
@@ -13,6 +14,7 @@ use url::Url;
 
 use crate::Error;
 use crate::names::{address, check_host, check_organization};
+use crate::plan::check_approval;
 
 /// A client of the portal API.
 #[derive(Debug)]
@@ -143,6 +145,28 @@ impl PortalClient {
             .await
     }
 
+    /// Keeps a planned change that raises the bill until an owner or an admin approves it,
+    /// and answers with its ID and the portal page where they do.
+    pub async fn ask_change(&self, body: &Value) -> Result<Value, Error> {
+        let path = ["changes"];
+        self.send(Method::POST, &path, Some(body), "approving changes", "")
+            .await
+    }
+
+    /// Where a planned change stands: waiting, approved, declined, expired or used.
+    pub async fn change(&self, id: &str) -> Result<Value, Error> {
+        check_approval(id)?;
+        self.read(&["changes", id], "approving changes", "").await
+    }
+
+    /// Marks an approved change used, right before it applies. An approval is good for one change.
+    pub async fn use_change(&self, id: &str) -> Result<Value, Error> {
+        check_approval(id)?;
+        let path = ["changes", id, "use"];
+        self.send(Method::POST, &path, None, "approving changes", "")
+            .await
+    }
+
     /// A GET that answers `NotAvailable` for a route that is not live.
     async fn read(&self, segments: &[&str], what: &str, panel: &str) -> Result<Value, Error> {
         self.send(Method::GET, segments, None, what, panel).await
@@ -221,7 +245,7 @@ impl PortalClient {
 
 /// A path with each parameter, `{id}` or a concrete id after a collection name, replaced by `{}`.
 fn template(path: &str) -> String {
-    const COLLECTIONS: [&str; 4] = ["orgs", "domains", "tokens", "projects"];
+    const COLLECTIONS: [&str; 5] = ["orgs", "domains", "tokens", "projects", "changes"];
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let mut out = Vec::with_capacity(parts.len());
     for (index, part) in parts.iter().enumerate() {
@@ -281,5 +305,10 @@ mod tests {
             "orgs/{}/domains/{}"
         );
         assert_eq!(template("tokens/current"), "tokens/current");
+        assert_eq!(template("changes"), "changes");
+        assert_eq!(
+            template("changes/{change}/approve"),
+            template("changes/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e01/approve")
+        );
     }
 }

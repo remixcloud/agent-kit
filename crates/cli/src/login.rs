@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use remix_core::Error;
 use remix_core::config::Endpoints;
-use remix_core::identity::{Person, Role, read_claims};
+use remix_core::identity::{Customer, Person, Role, read_claims};
 use remix_core::oidc::{Pkce, Provider, Tokens, random_text};
 use serde::Deserialize;
 use serde_json::json;
@@ -78,6 +78,7 @@ pub async fn sign_in(options: LoginOptions, format: Format) -> anyhow::Result<Ex
     } else {
         ask_browser(&web, &provider, &client).await?
     };
+    admit(&web, &provider, &client, &tokens).await?;
     let login = assemble(platform, tokens)?;
     let kept = match &options.save_to {
         Some(path) => {
@@ -102,7 +103,7 @@ pub async fn sign_out(format: Format) -> anyhow::Result<Exit> {
     };
     if origin == Origin::Environment {
         bail!(
-            "this sign-in comes from {}; unset it to use this machine's own, or sign it out in your account settings",
+            "this sign-in comes from {}; unset it to use this machine's own. To end it, remove RemixCloud CLI under Connected agents on the Agents page at app.remixcloud.com",
             store::LOGIN_VARIABLE
         );
     }
@@ -118,7 +119,7 @@ pub async fn sign_out(format: Format) -> anyhow::Result<Exit> {
         return Ok(Exit::Success);
     };
     let message = format!(
-        "Signed out on this machine, but the session could not be ended on the server ({error}). End it in your account settings too."
+        "Signed out on this machine, but the session could not be ended on the server ({error}). To end it, remove RemixCloud CLI under Connected agents on the Agents page at app.remixcloud.com."
     );
     report(
         format,
@@ -200,6 +201,26 @@ async fn ask_device(
     Ok(provider.finish_device(web, client, &device).await?)
 }
 
+/// Lets in only a customer's sign-in. Any other account's sign-in is ended
+/// at the sign-in server before the refusal, so it is kept nowhere.
+async fn admit(
+    web: &reqwest::Client,
+    provider: &Provider,
+    client: &str,
+    tokens: &Tokens,
+) -> anyhow::Result<()> {
+    let checked = read_claims(&tokens.access_token).and_then(|claims| Ok(Customer::check(claims)?));
+    let Err(error) = checked else {
+        return Ok(());
+    };
+    if let Some(lasting) = &tokens.refresh_token
+        && let Err(ended) = provider.revoke(web, client, lasting).await
+    {
+        tracing::warn!("could not end the refused sign-in at the sign-in server: {ended}");
+    }
+    Err(error.into())
+}
+
 /// The sign-in from the platform's settings and the tokens.
 fn assemble(platform: Platform, tokens: Tokens) -> anyhow::Result<Login> {
     let refresh_token = tokens
@@ -226,7 +247,7 @@ fn announce(login: &Login, kept: &Origin, saved: bool, format: Format) -> anyhow
     let token = login
         .fresh_token()
         .context("the sign-in server gave an expired token")?;
-    let person = Person::from_claims(&read_claims(token)?);
+    let person = Person::from_customer(&Customer::check(read_claims(token)?)?);
     let tenants: Vec<String> = person
         .tenants
         .iter()

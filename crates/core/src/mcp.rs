@@ -20,8 +20,11 @@ use crate::tools::{self, Session, ToolSpec};
 /// What the server tells every agent when it connects.
 pub const INSTRUCTIONS: &str = "RemixCloud hosts this person's apps: servers, databases, buckets and clusters, hosted in the EU. \
 Call whoami first. When the person has a connected repo and you have its checkout, change apps through files in the deploy folder \
-(write_app_file), then commit and push or open a pull request. Otherwise plan_app, show the person the monthly price in plain words, \
-wait for their yes, then apply_app with the plan_id. Never change an app the repo manages directly. Deletes repeat the exact name and \
+(write_app_file), then commit and push or open a pull request. Otherwise plan_app and show the person the monthly price in plain words. \
+When the change raises the monthly price, plan_app gives a link: the person approves the change there, in the panel, \
+with a code from their authenticator app, and you call \
+apply_app with the plan_id once they say they did. Any other change applies with apply_app after their yes in the chat. \
+Never change an app the repo manages directly. Deletes repeat the exact name and \
 need the person's yes. Secret values never pass through these tools; they stay in the dashboard. Speak plainly: many people here are not technical.";
 
 /// Gives each request the session of the person who made it.

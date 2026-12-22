@@ -18,13 +18,13 @@ The change: $ARGUMENTS
 3. If no change was given, report what the folder holds against `list_apps`
    (apps only in the folder, only in the tenant, or different) and ask what
    to change.
-4. For the change: call `plan_app` for each app it creates or resizes, and
-   show the person the monthly price. Wait for a yes.
-5. Write the files with `write_app_file`, on a new branch. Commit, push the
-   branch and open a pull request into the connected branch. Its description
-   says what changes and the price, in plain words. A removed file deletes
-   that app and its data: ask the person to type the app's name before you
-   remove one.
+4. For the change: write each app's file with `write_app_file`, on a new
+   branch, and show the person the monthly price it gives for each app it
+   creates or resizes. Wait for a yes. When an app's file is removed, we
+   delete that app and its data: ask the person to type the app's name
+   before you remove one.
+5. Commit, push the branch and open a pull request into the connected
+   branch. Its description says what changes and the price, in plain words.
 6. Give the person the pull request link and tell them the change goes live
    when they merge it. After the merge, check `deploy_status` and `get_app`
    until it is applied and Ready.

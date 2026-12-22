@@ -113,12 +113,38 @@ impl Units {
     }
 }
 
-/// An app's estimated monthly price and how it was reached.
+/// An app's estimated monthly price, and how we reached it, in a sentence for the customer.
+/// `ceiling_eur` is the price at the largest size its settings allow, as with a worker pool
+/// at its most workers. For an app that doesn't scale, it is the monthly price.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Estimate {
     pub units: Units,
     pub monthly_eur: f64,
+    #[serde(default)]
+    pub ceiling_eur: f64,
     pub note: String,
+}
+
+impl Estimate {
+    /// True when `self` costs more than `before`, now or at its largest size.
+    pub fn raises(&self, before: &Estimate) -> bool {
+        self.monthly_eur > before.monthly_eur || self.ceiling_eur > before.ceiling_eur
+    }
+
+    /// True when the app may grow, so its largest size costs more than its price now.
+    pub fn scales(&self) -> bool {
+        self.ceiling_eur != self.monthly_eur
+    }
+}
+
+/// A fixed monthly price with no units.
+fn flat(monthly_eur: f64, note: String) -> Estimate {
+    Estimate {
+        units: Units::default(),
+        monthly_eur,
+        ceiling_eur: monthly_eur,
+        note,
+    }
 }
 
 /// The estimate for an app of `kind` with these settings.
@@ -127,49 +153,67 @@ pub fn estimate(kind: &str, values: &Value) -> Estimate {
     let rates = catalog.rates;
     let metered = |units: Units, note: &str| {
         let units = units.rounded();
-        let monthly = units.vcpu * rates.vcpu_month
-            + units.memory_gb * rates.memory_gb_month
-            + units.disk_gb * rates.disk_gb_month;
+        let monthly = round(
+            units.vcpu * rates.vcpu_month
+                + units.memory_gb * rates.memory_gb_month
+                + units.disk_gb * rates.disk_gb_month,
+        );
         Estimate {
             units,
-            monthly_eur: round(monthly),
+            monthly_eur: monthly,
+            ceiling_eur: monthly,
             note: note.to_string(),
+        }
+    };
+    let scaled = |base: f64, least: Units, most: Units, note: String| {
+        let low = metered(least, "");
+        Estimate {
+            units: low.units,
+            monthly_eur: round(base + low.monthly_eur),
+            ceiling_eur: round(base + metered(most, "").monthly_eur),
+            note,
         }
     };
     match kind {
         "VMInstance" => metered(
             server(values),
-            "the server's vCPU and memory at the unit rates; its disks bill as VMDisk apps",
+            "We price the server's vCPU and memory at the unit rates, as if you keep it all month. Its disks have prices of their own.",
         ),
         "VMDisk" => metered(
             Units {
                 disk_gb: size(values, "storage").unwrap_or(0.0),
                 ..Units::default()
             },
-            "the disk's size at the unit rate",
+            "We price the disk's size at the unit rate, as if you keep it all month.",
         ),
-        "Bucket" => Estimate {
-            units: Units::default(),
-            monthly_eur: 0.0,
-            note: format!(
-                "€{} per {} GB the bucket holds, measured every hour",
+        "Bucket" => flat(
+            0.0,
+            format!(
+                "We bill €{} for each {} GB of files in the bucket, measured every hour.",
                 catalog.bucket.price, catalog.bucket.gb
             ),
-        },
-        "Kubernetes" => {
-            let workers = metered(workers(values), "");
-            Estimate {
-                units: workers.units,
-                monthly_eur: round(catalog.cluster_month + workers.monthly_eur),
-                note: format!(
-                    "€{} for the cluster, plus its workers at their smallest count at the unit rates",
-                    catalog.cluster_month
-                ),
-            }
+        ),
+        "Kubernetes" => scaled(
+            catalog.cluster_month,
+            workers(values, false),
+            workers(values, true),
+            format!(
+                "The cluster costs €{} a month. We price its workers at the unit rates, at the fewest each group may run, as if you keep it all month.",
+                catalog.cluster_month
+            ),
+        ),
+        "KubernetesNodes" => {
+            let (least, most) = counts(values, 0.0, Some(10.0));
+            scaled(
+                0.0,
+                worker(values).times(least),
+                worker(values).times(most),
+                "We price each worker's vCPU, memory and disk at the unit rates, at the fewest workers the pool may run, as if you keep it all month.".into(),
+            )
         }
         "Zulip" => metered(
             zulip(values),
-            "the chat server and its queue and caches at the unit rates; its database bills as its own Postgres app",
+            "We price the chat server, its queue and its caches at the unit rates, as if you keep it all month. Its database is a separate app with a price of its own.",
         ),
         "ContainerServer" => {
             let server = metered(container_server(values), "");
@@ -178,28 +222,31 @@ pub fn estimate(kind: &str, values: &Value) -> Estimate {
                 .and_then(Value::as_array)
                 .is_some_and(|ports| !ports.is_empty());
             let address = if ports { catalog.address_month } else { 0.0 };
+            let monthly = round(server.monthly_eur + address);
             Estimate {
                 units: server.units,
-                monthly_eur: round(server.monthly_eur + address),
+                monthly_eur: monthly,
+                ceiling_eur: monthly,
                 note: format!(
-                    "the server's vCPU, memory and disks at the unit rates, plus €{} a month for its own address when it opens TCP ports",
+                    "We price the server's vCPU, memory and disks at the unit rates, as if you keep it all month. When you open TCP ports, we add €{} a month for its own address.",
                     catalog.address_month
                 ),
             }
         }
-        "StaticSite" => Estimate {
-            units: Units::default(),
-            monthly_eur: catalog.website_month,
-            note: format!(
-                "€{} a month with {} GB of files; files beyond that bill at €{} per {} GB",
+        "StaticSite" => flat(
+            catalog.website_month,
+            format!(
+                "The site costs €{} a month with up to {} GB of files, and €{} for each {} GB of files beyond that.",
                 catalog.website_month, catalog.website_gb, catalog.bucket.price, catalog.bucket.gb
             ),
-        },
-        "Harbor" => Estimate {
-            units: Units::default(),
-            monthly_eur: catalog.registry_month,
-            note: "the private registry's monthly price".into(),
-        },
+        ),
+        "Harbor" => flat(
+            catalog.registry_month,
+            format!(
+                "The private registry costs €{} a month.",
+                catalog.registry_month
+            ),
+        ),
         "Tenant"
         | "Etcd"
         | "Info"
@@ -207,14 +254,13 @@ pub fn estimate(kind: &str, values: &Value) -> Estimate {
         | "Monitoring"
         | "SeaweedFS"
         | "VirtualPrivateCloud"
-        | "VPN" => Estimate {
-            units: Units::default(),
-            monthly_eur: 0.0,
-            note: "no price of its own; what runs inside it bills".into(),
-        },
+        | "VPN" => flat(
+            0.0,
+            "This app has no price of its own. We bill the apps you add inside it.".into(),
+        ),
         _ => metered(
             replicated(values),
-            "each replica's vCPU, memory and disk at the unit rates",
+            "We price each replica's vCPU, memory and disk at the unit rates, as if you keep the app all month.",
         ),
     }
 }
@@ -226,22 +272,21 @@ pub fn estimate_app(
     labels: &serde_json::Map<String, Value>,
     values: &Value,
 ) -> Estimate {
-    let part_of = labels.get("app.kubernetes.io/name").and_then(Value::as_str);
-    if part_of == Some("container-server") && matches!(kind, "VMInstance" | "VMDisk") {
-        return Estimate {
-            units: Units::default(),
-            monthly_eur: 0.0,
-            note: "billed with its container server".into(),
-        };
+    match part_of(kind, labels) {
+        Some(owner) => flat(0.0, format!("We bill it as part of its {owner}.")),
+        None => estimate(kind, values),
     }
-    if part_of == Some("static-site") && kind == "Bucket" {
-        return Estimate {
-            units: Units::default(),
-            monthly_eur: 0.0,
-            note: "billed with its static site".into(),
-        };
+}
+
+/// The app a part bills with, by its `app.kubernetes.io/name` label: a container server's own
+/// server and disks, or a static site's bucket. Any other app bills on its own.
+pub fn part_of(kind: &str, labels: &serde_json::Map<String, Value>) -> Option<&'static str> {
+    let label = labels.get("app.kubernetes.io/name").and_then(Value::as_str);
+    match (label, kind) {
+        (Some("container-server"), "VMInstance" | "VMDisk") => Some("container server"),
+        (Some("static-site"), "Bucket") => Some("static site"),
+        _ => None,
     }
-    estimate(kind, values)
 }
 
 /// What a Zulip install's own parts declare: the server, plus its queue and caches, plus its volume.
@@ -320,16 +365,27 @@ fn server(values: &Value) -> Units {
     instance_type(instance).unwrap_or_default()
 }
 
-/// The workers of a cluster at each group's smallest count.
-fn workers(values: &Value) -> Units {
+/// The fewest and the most workers a pool may run. `maxReplicas` never counts below `minReplicas`.
+fn counts(values: &Value, least: f64, most: Option<f64>) -> (f64, f64) {
+    let floor = values
+        .get("minReplicas")
+        .and_then(Value::as_f64)
+        .unwrap_or(least);
+    let ceiling = values
+        .get("maxReplicas")
+        .and_then(Value::as_f64)
+        .or(most)
+        .unwrap_or(floor);
+    (floor, ceiling.max(floor))
+}
+
+/// The workers of a cluster's node groups, at each group's fewest or most workers.
+fn workers(values: &Value, largest: bool) -> Units {
     let Some(groups) = values.get("nodeGroups").and_then(Value::as_object) else {
         return Units::default();
     };
     groups.values().fold(Units::default(), |total, group| {
-        let count = group
-            .get("minReplicas")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+        let (least, most) = counts(group, 0.0, None);
         let instance = group
             .get("instanceType")
             .and_then(Value::as_str)
@@ -342,8 +398,17 @@ fn workers(values: &Value) -> Units {
             disk_gb: disk,
             ..instance_type(instance).unwrap_or_default()
         };
-        total.add(each.times(count))
+        total.add(each.times(if largest { most } else { least }))
     })
+}
+
+/// One worker of a worker pool: its vCPU and memory, from `resources` or its instance type,
+/// and its system disk.
+fn worker(values: &Value) -> Units {
+    Units {
+        disk_gb: size(values, "diskSize").unwrap_or(20.0),
+        ..server(values)
+    }
 }
 
 /// A managed service: replicas times each one's preset or resources, plus its volume.
@@ -562,7 +627,7 @@ mod tests {
         let labels = labels.as_object().unwrap();
         assert_eq!(
             estimate_app("Bucket", labels, &json!({})).note,
-            "billed with its static site"
+            "We bill it as part of its static site."
         );
     }
 
@@ -576,6 +641,93 @@ mod tests {
             estimate_app("VMInstance", &serde_json::Map::new(), &json!({})).monthly_eur,
             30.0
         );
+    }
+
+    #[test]
+    fn names_the_app_a_part_bills_with() {
+        let server = json!({"app.kubernetes.io/name": "container-server"});
+        let site = json!({"app.kubernetes.io/name": "static-site"});
+        let server = server.as_object().unwrap();
+        let site = site.as_object().unwrap();
+        assert_eq!(part_of("VMDisk", server), Some("container server"));
+        assert_eq!(part_of("VMInstance", server), Some("container server"));
+        assert_eq!(part_of("Bucket", site), Some("static site"));
+        assert_eq!(part_of("Postgres", server), None);
+        assert_eq!(part_of("VMDisk", &serde_json::Map::new()), None);
+    }
+
+    /// One case both this estimate and the portal's price alike. `ceiling` is `monthly` when absent.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Case {
+        kind: String,
+        values: Value,
+        part_of: Option<String>,
+        monthly: f64,
+        ceiling: Option<f64>,
+    }
+
+    #[test]
+    fn prices_the_cases_the_portal_shares() {
+        let cases: Vec<Case> = serde_json::from_str(include_str!("../estimates.json")).unwrap();
+        for case in cases {
+            let mut labels = serde_json::Map::new();
+            if let Some(part_of) = &case.part_of {
+                labels.insert("app.kubernetes.io/name".into(), json!(part_of));
+            }
+            let estimate = estimate_app(&case.kind, &labels, &case.values);
+            let named = format!("{} {}", case.kind, case.values);
+            assert_eq!(estimate.monthly_eur, case.monthly, "{named}");
+            assert_eq!(
+                estimate.ceiling_eur,
+                case.ceiling.unwrap_or(case.monthly),
+                "{named}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_higher_maximum_of_workers_raises_the_bill() {
+        let pool = json!({"minReplicas": 1, "maxReplicas": 3, "instanceType": "u1.large"});
+        let before = estimate("KubernetesNodes", &pool);
+        let mut grown = pool.clone();
+        grown["maxReplicas"] = json!(5);
+        let mut shrunk = pool.clone();
+        shrunk["maxReplicas"] = json!(2);
+        assert!(estimate("KubernetesNodes", &grown).raises(&before));
+        assert!(!estimate("KubernetesNodes", &shrunk).raises(&before));
+        assert!(before.scales());
+        assert!(!estimate("Postgres", &json!({"replicas": 2})).scales());
+    }
+
+    #[test]
+    fn names_no_app_kind_in_its_notes() {
+        let kinds = [
+            "VMInstance",
+            "VMDisk",
+            "Bucket",
+            "Kubernetes",
+            "KubernetesNodes",
+            "Zulip",
+            "ContainerServer",
+            "StaticSite",
+            "Harbor",
+            "Tenant",
+            "Postgres",
+        ];
+        let named = [
+            "VMInstance",
+            "VMDisk",
+            "KubernetesNodes",
+            "ContainerServer",
+            "StaticSite",
+            "Harbor",
+            "Postgres",
+        ];
+        for kind in kinds {
+            let note = estimate(kind, &json!({})).note;
+            assert!(!named.iter().any(|name| note.contains(name)), "{note}");
+        }
     }
 
     #[test]
