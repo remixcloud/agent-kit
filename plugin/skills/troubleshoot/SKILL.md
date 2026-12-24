@@ -34,15 +34,28 @@ Call `deploy_status`:
 - **The last deployed commit is older than their push.** Check that the push
   went to the connected branch and that the files are in the connected
   folder. A deploy usually follows within a minute or two.
-- **An error about a file.** It names the file. Typical causes: a typo in the
-  YAML, two files with the same kind and name, a missing `apiVersion`, a
-  setting RemixCloud refuses (run `plan_app` with that file's settings to see
-  why), or an encrypted value made with another key (encrypt again with the
-  key `deploy_status` gives).
-- **The repo shows as disconnected.** RemixCloud's access was removed on
-  GitHub (the RemixCloud GitHub App was uninstalled or lost the repo), or the
-  repo moved. Apps keep running, and the encryption key stays the same. Give
-  the person the link from `connect_repo` to connect it again.
+- **`state` is `failed`.** `subject` names the file or the app, and `problem`
+  says what is wrong with it:
+
+  | `problem` | What to do |
+  |---|---|
+  | `bad_file` | A typo in the YAML, or no `apiVersion`, `kind` or `metadata.name`. Fix the file |
+  | `duplicate_app` | Another file has an app of the same kind and name. Keep one |
+  | `unknown_kind` | `kind` or `apiVersion` is misspelled. `list_kinds` has the right ones |
+  | `bad_app` | RemixCloud refuses a setting. Run `plan_app` with that file's settings to see why |
+  | `app_refused` | This is not something a repo can deploy here, such as a plain Kubernetes Deployment. Take it out |
+  | `decrypt_failed` | A value was encrypted with another key. The person encrypts it again with `encryptionKey` |
+  | `folder_empty`, `folder_missing`, `branch_missing` | The connected folder or branch is not what the repo has. Push it there, or an admin changes it in the panel |
+  | `no_access` | RemixCloud may not read the repo any more: the App on GitHub lost it, was suspended, or the repo has a new name. The person checks the App on GitHub, or connects the repo again |
+  | `read_failed`, `apply_failed` | RemixCloud tries again by itself. If it stays for ten minutes, write to support |
+  | `platform` | This is RemixCloud's to fix. Nothing to change in the repo |
+
+- **`state` is `unknown`.** RemixCloud cannot tell right now. Apps keep
+  running. Look at the apps themselves with `list_apps`, and try again later.
+- **There is no connection.** RemixCloud's access was removed on GitHub (the
+  RemixCloud GitHub App was uninstalled or lost the repo), or somebody
+  disconnected it. Apps keep running, and the encryption key stays the same.
+  Give the person the link from `connect_repo` to connect it again.
 
 Fix the file in a new commit or pull request. Never force-push to undo.
 

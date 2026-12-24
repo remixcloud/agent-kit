@@ -28,11 +28,17 @@ const INTERVAL: Duration = Duration::from_secs(10);
 /// Opens the screen and runs it until the person quits.
 pub async fn run(source: Arc<Source>) -> anyhow::Result<Exit> {
     let session = source.session().await?;
-    let tenant = session
-        .tenant(None)
-        .map(|tenant| tenant.short_name().to_string())
+    let held = session.holding(None).ok();
+    let tenant = held
+        .as_ref()
+        .map(|held| held.name.clone())
         .unwrap_or_default();
-    let project = source.project().map(str::to_string);
+    // Someone who reaches only chosen projects starts in the first of those.
+    let project = source.project().map(str::to_string).or_else(|| {
+        held.filter(|held| held.role.is_none())
+            .and_then(|held| held.projects.into_iter().next())
+            .map(|(name, _)| name)
+    });
     let mut state = State::new(session.person.username.clone(), tenant, project.clone());
     let (messages, inbox) = unbounded_channel();
     let runtime = Runtime {

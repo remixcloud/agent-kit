@@ -3,17 +3,18 @@
 use crate::Error;
 use crate::app::{App, Source};
 use crate::config::DEPLOY_FOLDER;
-use crate::identity::Tenant;
 use crate::repo::file_path;
 
-/// Refuses a change when the person's role in the tenant cannot make one.
-pub fn may_change(tenant: &Tenant) -> Result<(), Error> {
-    if tenant.role.can_change() {
+use super::Scope;
+
+/// Refuses a change when the person's role in the project cannot make one.
+pub fn may_change(scope: &Scope) -> Result<(), Error> {
+    if scope.role.can_change() {
         Ok(())
     } else {
         Err(Error::Refused(format!(
-            "your role in {} can read apps but not change them; ask an owner or admin of your organization",
-            tenant.short_name()
+            "you may look at the apps in {} but not change them; ask an owner or admin of your organization",
+            scope.project
         )))
     }
 }

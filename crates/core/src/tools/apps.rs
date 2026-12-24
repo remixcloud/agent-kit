@@ -21,7 +21,6 @@ use crate::repo;
 pub async fn list_kinds(session: &Session, input: Value) -> Result<Value, Error> {
     let args: InTenant = parse(input)?;
     let scope = session.scope(args.tenant.as_deref(), args.project.as_deref())?;
-    let tenant = &scope.tenant;
     let apps = session.apps_at(&scope.namespace);
     let kinds: Vec<Value> = apps
         .kinds()
@@ -31,39 +30,12 @@ pub async fn list_kinds(session: &Session, input: Value) -> Result<Value, Error>
             json!({
                 "kind": kind.kind,
                 "about": about(&kind.kind),
-                "can_create": tenant.role.can_change() && kind.verbs.iter().any(|verb| verb == "create"),
+                "can_create": scope.role.can_change() && kind.verbs.iter().any(|verb| verb == "create"),
             })
         })
         .collect();
-    Ok(json!({ "tenant": tenant.short_name(),
+    Ok(json!({ "tenant": scope.tenant,
         "project": scope.project, "kinds": kinds }))
-}
-
-pub async fn list_projects(session: &Session, input: Value) -> Result<Value, Error> {
-    let args: InTenant = parse(input)?;
-    let tenant = session.tenant(args.tenant.as_deref())?;
-    let apps = session.apps(&tenant);
-    let mut projects = vec![json!({
-        "project": tenant.short_name(),
-        "first": true,
-        "ready": true,
-    })];
-    let children = match apps.find_kind("Tenant").await {
-        Ok(kind) => match apps.list(&kind).await {
-            Ok(found) => found,
-            Err(error) if error.is_forbidden() => Vec::new(),
-            Err(error) => return Err(error),
-        },
-        Err(_) => Vec::new(),
-    };
-    projects.extend(children.iter().map(|child| {
-        json!({ "project": child.name, "first": false, "ready": child.ready(), "message": child.message() })
-    }));
-    Ok(json!({
-        "tenant": tenant.short_name(),
-        "projects": projects,
-        "next": "Pass a project's name as `project` to the app tools. Leave it out for the first project.",
-    }))
 }
 
 pub async fn describe_kind(session: &Session, input: Value) -> Result<Value, Error> {
@@ -93,7 +65,6 @@ pub async fn describe_kind(session: &Session, input: Value) -> Result<Value, Err
 pub async fn list_apps(session: &Session, input: Value) -> Result<Value, Error> {
     let args: ListApps = parse(input)?;
     let scope = session.scope(args.tenant.as_deref(), args.project.as_deref())?;
-    let tenant = &scope.tenant;
     let apps = session.apps_at(&scope.namespace);
     let found = match &args.kind {
         Some(kind) => apps.list(&apps.find_kind(kind).await?).await?,
@@ -105,7 +76,7 @@ pub async fn list_apps(session: &Session, input: Value) -> Result<Value, Error> 
         .sum();
     let listed: Vec<Value> = found.iter().map(brief).collect();
     Ok(json!({
-        "tenant": tenant.short_name(),
+        "tenant": scope.tenant,
         "project": scope.project,
         "apps": listed,
         "estimated_eur_month": round(total),
@@ -136,8 +107,7 @@ pub async fn get_app(session: &Session, input: Value) -> Result<Value, Error> {
 pub async fn plan_app(session: &Session, input: Value) -> Result<Value, Error> {
     let args: Change = parse(input)?;
     let scope = session.scope(args.tenant.as_deref(), args.project.as_deref())?;
-    let tenant = &scope.tenant;
-    may_change(tenant)?;
+    may_change(&scope)?;
     check_name(&args.name)?;
     let apps = session.apps_at(&scope.namespace);
     let kind = apps.find_kind(&args.kind).await?;
@@ -170,7 +140,7 @@ pub async fn plan_app(session: &Session, input: Value) -> Result<Value, Error> {
         "action": if current.is_some() { "change" } else { "create" },
         "kind": kind.kind,
         "name": args.name,
-        "tenant": tenant.short_name(),
+        "tenant": scope.tenant,
         "project": scope.project,
         "price": price_change(&before, &after),
         "warnings": written.warnings,
@@ -241,8 +211,7 @@ pub async fn apply_app(session: &Session, input: Value) -> Result<Value, Error> 
     let args: Apply = parse(input)?;
     check_name(&args.name)?;
     let scope = session.scope(args.tenant.as_deref(), args.project.as_deref())?;
-    let tenant = &scope.tenant;
-    may_change(tenant)?;
+    may_change(&scope)?;
     let apps = session.apps_at(&scope.namespace);
     let kind = apps.find_kind(&args.kind).await?;
     let current = apps.get(&kind, &args.name).await?;
@@ -286,8 +255,7 @@ pub async fn delete_app(session: &Session, input: Value) -> Result<Value, Error>
     let args: Delete = parse(input)?;
     check_name(&args.name)?;
     let scope = session.scope(args.tenant.as_deref(), args.project.as_deref())?;
-    let tenant = &scope.tenant;
-    may_change(tenant)?;
+    may_change(&scope)?;
     if args.confirm_name != args.name {
         return Err(Error::Refused(
             "confirm_name must repeat the app's name exactly; ask the person to confirm the delete"
@@ -320,7 +288,6 @@ pub async fn delete_app(session: &Session, input: Value) -> Result<Value, Error>
 pub async fn write_app_file(session: &Session, input: Value) -> Result<Value, Error> {
     let args: WriteFile = parse(input)?;
     let scope = session.scope(args.tenant.as_deref(), args.project.as_deref())?;
-    let tenant = &scope.tenant;
     check_name(&args.name)?;
     let apps = session.apps_at(&scope.namespace);
     let kind = apps.find_kind(&args.kind).await?;
@@ -328,7 +295,7 @@ pub async fn write_app_file(session: &Session, input: Value) -> Result<Value, Er
     let current = apps.get(&kind, &args.name).await?;
     let mut warnings = Vec::new();
     let mut checked_values = values.clone();
-    if tenant.role.can_change() {
+    if scope.role.can_change() {
         let mut labels = current
             .as_ref()
             .map(|app| app.labels.clone())
@@ -397,8 +364,7 @@ pub async fn power_server(session: &Session, input: Value) -> Result<Value, Erro
     let args: PowerServer = parse(input)?;
     check_name(&args.name)?;
     let scope = session.scope(args.tenant.as_deref(), args.project.as_deref())?;
-    let tenant = &scope.tenant;
-    may_change(tenant)?;
+    may_change(&scope)?;
     let apps = session.apps_at(&scope.namespace);
     let kind = apps.find_kind("VMInstance").await?;
     apps.get(&kind, &args.name)
@@ -427,7 +393,7 @@ struct Asked<'plan> {
 /// Asks the portal to keep the change for its approval. Answers its ID, its page and when it expires.
 async fn ask_approval(session: &Session, asked: &Asked<'_>) -> Result<Value, Error> {
     let body = json!({
-        "tenant": asked.scope.tenant.short_name(),
+        "tenant": asked.scope.tenant,
         "project": asked.scope.project,
         "kind": asked.planned.kind,
         "name": asked.planned.name,

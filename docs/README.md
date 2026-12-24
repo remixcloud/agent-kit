@@ -17,8 +17,7 @@ anything.
 ## Who can sign in
 
 Sign in with your RemixCloud account, the one you made at app.remixcloud.com
-when you signed up or accepted an invitation. On RemixCloud's sign-in page,
-choose **Continue with RemixCloud**.
+when you signed up or accepted an invitation.
 
 You can't use any other account with the agent kit. If you sign in with
 another one, you see "This account can't be used with agents." Sign out of

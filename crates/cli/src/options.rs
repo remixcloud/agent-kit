@@ -207,8 +207,20 @@ impl Power {
 pub enum ProjectAction {
     /// Create a project, for example to keep a staging copy apart from production.
     Create {
-        /// The project's name: 3 to 20 lower case letters and digits, starting with a letter.
+        /// The project's name: 3 to 20 lower case letters and digits, starting with a letter. It can't change later.
         name: String,
+        /// The most vCPU it may run. Leave each limit out to start with a quarter of your organization's.
+        #[arg(long)]
+        cpu: Option<u32>,
+        /// The most memory it may run, in GB.
+        #[arg(long, value_name = "GB")]
+        memory: Option<u32>,
+        /// The most disk it may hold, in GB.
+        #[arg(long, value_name = "GB")]
+        disk: Option<u32>,
+        /// Leave room for its own Kubernetes cluster.
+        #[arg(long)]
+        cluster: bool,
     },
 }
 

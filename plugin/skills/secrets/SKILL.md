@@ -23,9 +23,11 @@ placeholder, and the person puts the real value in on their own machine.
 
 ## The encryption key
 
-`deploy_status` gives the tenant's **encryption key**, a public key that
-starts with `age1`. It only locks: anyone can encrypt with it, and only
-RemixCloud's deploy can decrypt. So once a value is encrypted, neither the
+`deploy_status` gives the project's **encryption key**, a public key that
+starts with `age1`. Each project has its own, so pass `project` for any but
+the first: a value encrypted with another project's key does not deploy. It
+only locks: anyone can encrypt with it, and only RemixCloud's deploy can
+decrypt. So once a value is encrypted, neither the
 person nor you can read it back from the repo. Tell the person to keep the
 plain value in their password manager.
 
@@ -40,6 +42,9 @@ creation_rules:
     encrypted_regex: ^(cloudInit|password|token)$
     age: age1...   # the encryption key from deploy_status
 ```
+
+When two projects deploy from this repo, write one rule for each folder, with
+that project's key.
 
 `encrypted_regex` lists the setting names whose values get encrypted. All
 other settings stay readable, so a pull request still shows what changes. Add

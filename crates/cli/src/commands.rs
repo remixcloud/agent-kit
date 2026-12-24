@@ -19,7 +19,7 @@ use crate::target::AppName;
 use crate::tui;
 
 /// The tools that work inside one project and take `project` in their input.
-const PROJECT_TOOLS: [&str; 9] = [
+const PROJECT_TOOLS: [&str; 11] = [
     "list_kinds",
     "describe_kind",
     "list_apps",
@@ -29,6 +29,8 @@ const PROJECT_TOOLS: [&str; 9] = [
     "delete_app",
     "write_app_file",
     "power_server",
+    "deploy_status",
+    "connect_repo",
 ];
 
 /// One tool call: the tool's name and its input.
@@ -255,8 +257,18 @@ pub fn build_request(command: &Command) -> anyhow::Result<Request> {
         Command::Whoami => make("whoami", json!({})),
         Command::Projects { action: None } => make("list_projects", json!({})),
         Command::Projects {
-            action: Some(ProjectAction::Create { name }),
-        } => make("create_project", json!({ "name": name })),
+            action:
+                Some(ProjectAction::Create {
+                    name,
+                    cpu,
+                    memory,
+                    disk,
+                    cluster,
+                }),
+        } => make(
+            "create_project",
+            json!({ "name": name, "cpu": cpu, "memory_gb": memory, "disk_gb": disk, "cluster": cluster.then_some(true) }),
+        ),
         Command::Kinds => make("list_kinds", json!({})),
         Command::Kind { kind, full } => {
             make("describe_kind", json!({ "kind": kind, "full": full }))
@@ -455,11 +467,13 @@ mod tests {
     }
 
     #[test]
-    fn the_project_goes_to_app_tools_only() {
-        let apps = build_request(&parse(&["apps"]))
-            .unwrap()
-            .place_in(Some("staging"));
-        assert_eq!(apps.input["project"], "staging");
+    fn the_project_goes_only_to_tools_that_work_in_one() {
+        for words in [["apps"], ["deploys"], ["connect"]] {
+            let request = build_request(&parse(&words))
+                .unwrap()
+                .place_in(Some("staging"));
+            assert_eq!(request.input["project"], "staging", "{words:?}");
+        }
         let people = build_request(&parse(&["people"]))
             .unwrap()
             .place_in(Some("staging"));

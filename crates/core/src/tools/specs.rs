@@ -42,10 +42,39 @@ pub struct InOrganization {
     pub organization: Option<String>,
 }
 
+/// Picks a project of an organization.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct InProject {
+    /// The organization's ID from `whoami`. Leave it out when the person has one.
+    pub organization: Option<String>,
+    /// The first project's name, such as `acme`, to pick its organization without the ID.
+    pub tenant: Option<String>,
+    /// The project's name from `list_projects`. Leave it out for the organization's first project.
+    pub project: Option<String>,
+}
+
+/// Picks the organization whose projects to list.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ListProjects {
+    /// The organization's ID from `whoami`. Leave it out when the person has one.
+    pub organization: Option<String>,
+    /// The first project's name, such as `acme`, to pick its organization without the ID.
+    pub tenant: Option<String>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NewProject {
-    /// The project's name: lower case letters and digits, starting with a letter, 3 to 20 long.
+    /// The project's name: lower case letters and digits, starting with a letter, 3 to 20 long. It can't change later.
     pub name: String,
+    /// The most vCPU it may run. Leave each limit out to start with a quarter of the organization's.
+    pub cpu: Option<u32>,
+    /// The most memory it may run, in GB.
+    pub memory_gb: Option<u32>,
+    /// The most disk it may hold, in GB.
+    pub disk_gb: Option<u32>,
+    /// True when it will run its own Kubernetes cluster. The organization's limits must include one that no other project uses.
+    pub cluster: Option<bool>,
+    /// The organization's ID from `whoami`. Leave it out when the person has one.
     pub organization: Option<String>,
 }
 
@@ -246,14 +275,14 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "list_projects",
             "List projects",
-            "The organization's projects. Each project holds its own apps and domains; the first one is the organization's tenant itself. Pass a project's name as `project` to the app tools.",
-            schema::<InTenant>(),
+            "The organization's projects, each with its address, its limits and whether it is ready. The first one is the organization's main project. For an owner or an admin, `new_project` says what is left for another, or why none can be made now. Pass a project's name as `project` to the app tools.",
+            schema::<ListProjects>(),
             READ,
         ),
         spec(
             "create_project",
             "Create a project",
-            "Creates a project, for example to keep a staging copy apart from production. Ask the person for the name first.",
+            "Creates a project, for example to keep a staging copy apart from production. It costs nothing by itself, and its limits are set aside from the organization's. Ask the person for the name first: it can't change later. Only an owner or an admin may do it. Returns its address, its limits and what is left.",
             schema::<NewProject>(),
             WRITE,
         ),
@@ -323,15 +352,15 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "deploy_status",
             "Deploy status",
-            "The repo, branch and folder the platform deploys from, the last commit it applied, and the encryption key to encrypt secrets for with SOPS.",
-            schema::<InOrganization>(),
+            "The repo, branch and folder the platform deploys a project from, whether the last push runs, the commit that does, what is wrong with which file when it does not, and the encryption key to encrypt secrets for with SOPS. Each project has its own repo connection and its own key, so pass `project` for any but the first.",
+            schema::<InProject>(),
             READ,
         ),
         spec(
             "connect_repo",
             "Connect a repo",
-            "The panel link where the person connects their GitHub repo. It needs their browser, so give them the link and explain they pick the repo, the branch and the folder.",
-            schema::<InOrganization>(),
+            "The panel link where the person connects their GitHub repo to a project. It needs their browser, so give them the link and explain they pick the repo, the branch and the folder. Several projects can deploy from one repo, each from a folder of its own.",
+            schema::<InProject>(),
             READ,
         ),
         spec(

@@ -115,14 +115,13 @@ fn answer_missing(name: &str) -> Response {
     (StatusCode::NOT_FOUND, Json(body)).into_response()
 }
 
-/// The refusal for a call without the person's token, or nothing for a signed call.
+/// The refusal for a call without a token of the tests, or nothing for a signed call.
 fn refuse_unsigned(headers: &HeaderMap) -> Option<Response> {
-    let expected = format!("Bearer {}", make_token());
     match headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
     {
-        Some(given) if given == expected => None,
+        Some(given) if given.starts_with("Bearer ") && given.ends_with(".unsigned") => None,
         _ => Some(
             (
                 StatusCode::UNAUTHORIZED,
@@ -269,7 +268,86 @@ async fn serve_openapi() -> Json<Value> {
         "/api/changes": {"post": {}},
         "/api/changes/{change}": {"get": {}},
         "/api/changes/{change}/use": {"post": {}},
+        "/api/orgs/{id}/projects": {"get": {}, "post": {}},
+        "/api/orgs/{id}/github": {"get": {}},
+        "/api/orgs/{id}/projects/{project}/github": {"get": {}},
     }}))
+}
+
+/// A project as the portal gives it.
+fn make_project(name: &str, main: bool, cpu: u64) -> Value {
+    let address = if main {
+        "acme.example.net".into()
+    } else {
+        format!("{name}.acme.example.net")
+    };
+    json!({
+        "id": name, "name": name, "main": main, "address": address, "access": "admin",
+        "phase": if main { "ready" } else { "pending" },
+        "limits": { "cpu": cpu, "memoryGib": 8, "storageGib": 25, "cluster": false, "website": false },
+    })
+}
+
+fn make_room(cpu: u64) -> Value {
+    json!({ "refusal": null, "most": { "plain": { "cpu": cpu, "memoryGib": 20, "storageGib": 70 }, "cluster": null } })
+}
+
+/// The groups in the token a call carries.
+fn read_groups(headers: &HeaderMap) -> Vec<String> {
+    let token = headers["authorization"].to_str().unwrap();
+    let payload = URL_SAFE_NO_PAD
+        .decode(token.split('.').nth(1).unwrap())
+        .unwrap();
+    let claims: Value = serde_json::from_slice(&payload).unwrap();
+    serde_json::from_value(claims["groups"].clone()).unwrap()
+}
+
+/// Every project for someone who holds the organization, and otherwise the ones their groups name, as the
+/// portal answers a member on chosen projects.
+async fn serve_projects(headers: HeaderMap) -> Json<Value> {
+    let groups = read_groups(&headers);
+    if groups
+        .iter()
+        .any(|group| group == "tenant-customers-acme-admin")
+    {
+        let projects = [
+            make_project("acme", true, 16),
+            make_project("staging", false, 4),
+        ];
+        return Json(json!({ "projects": projects, "room": make_room(12) }));
+    }
+    let mut names: Vec<&str> = groups
+        .iter()
+        .filter_map(|group| group.split('-').nth(3))
+        .collect();
+    names.sort_unstable();
+    let projects: Vec<Value> = names
+        .into_iter()
+        .map(|name| make_project(name, false, 4))
+        .collect();
+    Json(json!({ "projects": projects, "room": null }))
+}
+
+/// The repo a project deploys from: a folder of its own in the one repo.
+async fn serve_repo(Route(parts): Route<Vec<String>>) -> Json<Value> {
+    let folder = match parts.get(1) {
+        Some(project) => format!("deploy-{project}"),
+        None => "deploy".into(),
+    };
+    Json(json!({ "connection": { "repo": "acme/site", "branch": "main", "folder": folder } }))
+}
+
+/// Makes a project of the size asked, up to 12 vCPU, as the portal does.
+async fn create_project(Json(body): Json<Value>) -> Response {
+    let cpu = body["cpu"].as_u64().unwrap_or(4);
+    if cpu > 12 {
+        let left = json!({ "cpu": 12, "memoryGib": 20, "storageGib": 70 });
+        let refusal = json!({ "error": "above_room", "left": left, "requestId": "r" });
+        return (StatusCode::CONFLICT, Json(refusal)).into_response();
+    }
+    let project = make_project(body["name"].as_str().unwrap_or_default(), false, cpu);
+    let made = json!({ "project": project, "room": make_room(12 - cpu), "webImageGib": 8 });
+    (StatusCode::CREATED, Json(made)).into_response()
 }
 
 async fn ask_change(
@@ -387,6 +465,12 @@ async fn start(repo: bool) -> (String, Shared) {
         )
         .route("/api/orgs", get(serve_organizations))
         .route("/api/openapi.json", get(serve_openapi))
+        .route(
+            "/api/orgs/{id}/projects",
+            get(serve_projects).post(create_project),
+        )
+        .route("/api/orgs/{id}/github", get(serve_repo))
+        .route("/api/orgs/{id}/projects/{project}/github", get(serve_repo))
         .route("/api/changes", post(ask_change))
         .route("/api/changes/{change}", get(read_change))
         .route("/api/changes/{change}/use", post(use_change))
@@ -844,6 +928,82 @@ async fn usage_mistakes_exit_with_two() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn each_project_has_a_repo_connection_of_its_own() {
+    let (base, _fake) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path();
+    let run = async |words: &[&str]| {
+        let output = run_signed(&base, path, words).await;
+        let failure = String::from_utf8_lossy(&output.stderr).to_string();
+        assert_eq!(exit_code(&output), 0, "{words:?}: {failure}");
+        parse_json(&output)
+    };
+    let read = async |words: &[&str]| run(words).await["connection"]["folder"].clone();
+    assert_eq!(read(&["deploys"]).await, "deploy");
+    assert_eq!(read(&["deploys", "--project", "acme"]).await, "deploy");
+    assert_eq!(
+        read(&["deploys", "--project", "staging"]).await,
+        "deploy-staging"
+    );
+
+    let link = async |words: &[&str]| run(words).await["link"].as_str().unwrap().to_string();
+    let first = link(&["connect"]).await;
+    assert!(first.ends_with("/orgs/org-1/tenant/github"), "{first}");
+    let staging = link(&["connect", "--project", "staging"]).await;
+    assert!(
+        staging.ends_with("/orgs/org-1/projects/staging/github"),
+        "{staging}"
+    );
+
+    let missing = run_signed(&base, path, &["deploys", "--project", "shop"]).await;
+    assert_ne!(exit_code(&missing), 0);
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no project `shop`"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deploys_on_chosen_projects_mean_the_only_one_or_ask() {
+    let (base, _fake) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path();
+    let login = |groups: Value| {
+        let mut claims = make_claims();
+        claims["groups"] = groups;
+        make_login_with(&sign_claims(&claims))
+    };
+
+    let one = login(json!(["tenant-customers-acme-shop-view"]));
+    let deploys = run_remix_as(path, &["deploys"], Some(&base), &one).await;
+    assert_eq!(
+        parse_json(&deploys)["connection"]["folder"],
+        "deploy-shop",
+        "{}",
+        String::from_utf8_lossy(&deploys.stderr)
+    );
+    let connect = parse_json(&run_remix_as(path, &["connect"], Some(&base), &one).await);
+    let link = connect["link"].as_str().unwrap();
+    assert!(link.ends_with("/orgs/org-1/projects/shop/github"), "{link}");
+
+    let two = login(json!([
+        "tenant-customers-acme-shop-admin",
+        "tenant-customers-acme-blog-view"
+    ]));
+    for command in ["deploys", "connect"] {
+        let unnamed = run_remix_as(path, &[command], Some(&base), &two).await;
+        assert_ne!(exit_code(&unnamed), 0);
+        let question = String::from_utf8_lossy(&unnamed.stderr).to_string();
+        assert!(question.contains("name one as `project`"), "{question}");
+        assert!(question.contains("blog, shop"), "{question}");
+    }
+    let named = run_remix_as(path, &["deploys", "--project", "blog"], Some(&base), &two).await;
+    assert_eq!(
+        parse_json(&named)["connection"]["folder"],
+        "deploy-blog",
+        "{}",
+        String::from_utf8_lossy(&named.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn projects_list_and_scope_the_app_tools() {
     let (base, fake) = start(false).await;
     let folder = tempfile::tempdir().unwrap();
@@ -870,6 +1030,101 @@ async fn projects_list_and_scope_the_app_tools() {
         String::from_utf8_lossy(&apps.stderr)
     );
     assert_eq!(*fake.listed.lock(), vec![format!("{NAMESPACE}-staging")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_on_chosen_projects_works_in_those_alone() {
+    let (base, fake) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path();
+    let mut claims = make_claims();
+    claims["groups"] = json!([
+        "tenant-customers-acme-shop-admin",
+        "tenant-customers-acme-blog-view"
+    ]);
+    let login = make_login_with(&sign_claims(&claims));
+    let run = async |words: &[&str]| run_remix_as(path, words, Some(&base), &login).await;
+
+    // With several projects, none of them the first one, a call has to name one.
+    let unnamed = run(&["apps", "--kind", "postgres"]).await;
+    assert_ne!(exit_code(&unnamed), 0);
+    let question = String::from_utf8_lossy(&unnamed.stderr).to_string()
+        + &String::from_utf8_lossy(&unnamed.stdout);
+    assert!(question.contains("blog, shop"), "{question}");
+    assert!(fake.listed.lock().is_empty());
+
+    let named = run(&["apps", "--kind", "postgres", "--project", "blog"]).await;
+    let seen = parse_json(&named);
+    assert_eq!(
+        (&seen["tenant"], &seen["project"]),
+        (&json!("acme"), &json!("blog"))
+    );
+    assert_eq!(*fake.listed.lock(), vec![format!("{NAMESPACE}-blog")]);
+
+    // The first project, and any other one, is out of reach before any call.
+    for project in ["acme", "art"] {
+        let refused = run(&["apps", "--kind", "postgres", "--project", project]).await;
+        assert_ne!(exit_code(&refused), 0, "{project}");
+    }
+    assert_eq!(fake.listed.lock().len(), 1);
+
+    let plan = |project| {
+        [
+            "plan",
+            "Postgres/db",
+            "--project",
+            project,
+            "--set",
+            "size=10Gi",
+        ]
+    };
+    let viewed = run(&plan("blog")).await;
+    assert_ne!(exit_code(&viewed), 0);
+    assert!(
+        String::from_utf8_lossy(&viewed.stderr).contains("look at the apps in blog"),
+        "{}",
+        String::from_utf8_lossy(&viewed.stderr)
+    );
+    let managed = run(&plan("shop")).await;
+    assert_eq!(
+        exit_code(&managed),
+        0,
+        "{}",
+        String::from_utf8_lossy(&managed.stderr)
+    );
+
+    let who = parse_json(&run(&["whoami"]).await);
+    assert_eq!(
+        who["tenants"][0],
+        json!({ "tenant": "acme", "project": "blog", "namespace": format!("{NAMESPACE}-blog"), "role": "view" })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projects_create_says_the_address_and_what_is_left() {
+    let (base, _) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let made = run_signed(&base, folder.path(), &["projects", "create", "staging"]).await;
+    assert_eq!(
+        exit_code(&made),
+        0,
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let made = parse_json(&made);
+    assert_eq!(made["address"], "staging.acme.example.net");
+    assert_eq!(made["limits"]["cpu"], 4);
+    assert_eq!(made["left"]["cpu"], 8);
+    assert_eq!(made["largest_web_image_disk_gb"], 8);
+
+    let past = run_signed(
+        &base,
+        folder.path(),
+        &["projects", "create", "staging", "--cpu", "13"],
+    )
+    .await;
+    assert_eq!(exit_code(&past), 1);
+    assert!(String::from_utf8_lossy(&past.stderr).contains("the largest that fit are 12 vCPU"));
 }
 
 /// A fake sign-in server: its discovery document, and the calls its token and sign-out addresses got.

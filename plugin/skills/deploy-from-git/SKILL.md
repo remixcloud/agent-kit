@@ -11,18 +11,29 @@ about a minute after each push. Merge, and the change is live.
 
 ## 1. Check the connection
 
-Call `deploy_status` (`remix deploys`). It answers:
+Call `deploy_status` (`remix deploys`). Each project has a connection of its
+own, so pass `project` (`--project <name>`) for any but the first, here and
+in every step below. Its `connection` holds the repo, the branch and the
+folder (`deploy` unless they chose another), and `deploy`:
 
-- the connected repo, branch and folder (`deploy` unless they chose another);
-- the last deployed commit, and an error in plain words if the last deploy
-  failed;
-- the tenant's **encryption key**, used by the `secrets` skill.
+- `state`: `deployed` when the last push runs, `starting` before the first
+  deploy, `failed` when the last push does not deploy, `paused` or `waiting`,
+  and `unknown` when RemixCloud cannot tell right now;
+- `commit`: the commit that runs, also while a later one fails;
+- `problem` and `subject`: why it failed, and the file or app it is about.
+  The `troubleshoot` skill says what to do about each;
+- `encryptionKey`: the project's **encryption key**, for the `secrets` skill.
+  It is there a few minutes after the repo is connected.
 
 If no repo is connected, call `connect_repo` (`remix connect`) and give the
 person the link. Connecting needs their browser: they choose the repo on
 GitHub's own page, then the branch and the folder. RemixCloud asks only to
 read the repo's contents. Wait for them to say it is done, then call
 `deploy_status` again.
+
+Two projects can deploy from one repo, such as `deploy/` for the first and
+`deploy-staging/` for `staging`. Write each app's file in its own project's
+folder: pass the folder `deploy_status` names as `folder` to `write_app_file`.
 
 If the checkout in front of you is not the connected repo, or you are on
 another branch, say so before you write anything.
@@ -69,7 +80,10 @@ Rules for files in the deploy folder:
   makes a new empty one.
 - Never put a password, token or private key in plain text. Use the
   `secrets` skill.
-- Every file in the folder is applied. Keep notes and drafts elsewhere.
+- Every `.yaml` and `.yml` file in the folder and its subfolders is applied
+  as it is. Keep notes and drafts elsewhere.
+- No `kustomization.yaml`: RemixCloud leaves it out, with its patches and
+  overlays, and applies the plain files.
 
 To change an app, edit its file. To delete an app, remove its file. Removing
 a file deletes the app and its data when the change is merged; only the
@@ -91,8 +105,8 @@ Never force-push the connected branch.
 
 After the merge or push:
 
-1. Call `deploy_status` until the last deployed commit is the new one. This
-   usually takes a minute or two.
+1. Call `deploy_status` until `commit` is the new one, or `state` is
+   `failed`. This usually takes a minute or two.
 2. Call `get_app` for each app you changed, and wait for it to be Ready. A
    new database or disk can take a few minutes.
 3. Tell the person what is live and where to reach it (`get_app` gives the

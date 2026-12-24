@@ -25,13 +25,29 @@ pub fn check_app(name: &str) -> Result<(), Error> {
     }
 }
 
-/// An organization's ID as the portal gives it: letters, digits, dashes and underscores.
-pub fn check_organization(id: &str) -> Result<(), Error> {
-    let fine = (1..=64).contains(&id.len())
+/// An ID as the portal gives it: letters, digits, dashes and underscores.
+fn is_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
         && id
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if fine {
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A project's ID as the portal gives it.
+pub fn check_project(id: &str) -> Result<(), Error> {
+    if is_id(id) {
+        Ok(())
+    } else {
+        Err(Error::Input(format!(
+            "`{}` is not a project ID; list_projects names your projects",
+            printable(id)
+        )))
+    }
+}
+
+/// An organization's ID as the portal gives it.
+pub fn check_organization(id: &str) -> Result<(), Error> {
+    if is_id(id) {
         Ok(())
     } else {
         Err(Error::Input(format!(

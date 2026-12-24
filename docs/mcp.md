@@ -67,9 +67,10 @@ instructions.
 ## What sign-in asks
 
 1. Your browser opens RemixCloud's sign-in page. Check that the address is on
-   `remixcloud.com`. Choose **Continue with RemixCloud** and sign in as you
-   do for the dashboard, with your two-step sign-in. You can sign in only
-   with your RemixCloud account; see [who can sign in](README.md#who-can-sign-in).
+   `remixcloud.com`, and sign in as you always do, with your two-step sign-in.
+   If you're signed in to RemixCloud in that browser already, you go straight
+   to the next step. You can sign in only with your RemixCloud account; see
+   [who can sign in](README.md#who-can-sign-in).
 2. A consent screen names the agent that asks for access, and what it asks
    for:
    - who you are;
@@ -87,8 +88,8 @@ You can take the access back at any time. See [security](security.md).
 | Tool | What it does | Kind |
 |---|---|---|
 | `whoami` | You, your organizations, the tenant and your role | Read only |
-| `list_projects` | Your organization's projects; the first is your tenant itself | Read only |
-| `create_project` | Makes a new project, for example for staging | Changes things |
+| `list_projects` | Your organization's projects, their addresses and limits, and what is left for another; the first is your main project | Read only |
+| `create_project` | Makes a new project, for example for staging, for an owner or an admin. It costs nothing by itself | Changes things |
 | `list_kinds` | The kinds of app your tenant can create | Read only |
 | `describe_kind` | A kind's settings, defaults, sizes and how it is priced | Read only |
 | `list_apps` | Every app, its state, how it is managed and its monthly estimate | Read only |
@@ -98,8 +99,8 @@ You can take the access back at any time. See [security](security.md).
 | `delete_app` | Deletes an app and its data. You type its exact name to confirm | Destructive |
 | `write_app_file` | Gives the file for an app, with its path, for your repo. Through `remix mcp` it also writes the file in your checkout | Read only on RemixCloud |
 | `power_server` | Starts, stops or restarts a server | Changes things |
-| `deploy_status` | Your connected repo, branch and folder, the last deployed commit and your encryption key | Read only |
-| `connect_repo` | The link where you connect GitHub in your browser | Read only |
+| `deploy_status` | A project's connected repo, branch and folder, its last deployed commit and its encryption key | Read only |
+| `connect_repo` | The link where you connect GitHub to a project in your browser | Read only |
 | `list_domains` | Your domains, where they point, the records to set and whether they are proven | Read only |
 | `add_domain` | Adds a domain and gives the records to set | Changes things |
 | `remove_domain` | Removes a domain. You type the domain to confirm | Destructive |
@@ -127,7 +128,7 @@ agent holds your own sign-in, so it could go around them.
   forever. Sign in again the same way (in Claude Code, `/mcp`).
 - **The agent says this account can't be used with agents.** You signed in
   with an account other than your RemixCloud account. Sign out of the
-  dashboard, then connect again and choose **Continue with RemixCloud**.
+  dashboard, then connect again and sign in with your RemixCloud account.
 - **A tool says you may not do something.** Your role does not allow it. An
   admin of your organization can change roles.
 - **Anything else:** write to hello@remixcloud.com.

@@ -65,10 +65,18 @@ move to the repo: write its file with its current settings and merge it.
 ## Projects
 
 An organization keeps its apps and domains in projects, for example one for
-production and one for staging. The first project is the organization's own
-tenant. `list_projects` names them; pass a project's name as `project` to the
-app tools, or leave it out for the first one. `create_project` makes a new
-one; ask the person for the name first.
+production and one for staging. The first project is the organization's main
+one. `list_projects` names them; pass a project's name as `project` to the
+app tools, or leave it out for the first one. Its `access` says whether the
+person manages the project or only views it. Someone may reach a few projects
+and not the first one: then always name one. `create_project` makes a new
+one for an owner or an admin; ask the person for the name first, since it
+can't change later. A project costs nothing by itself. Its limits are set
+aside from the organization's, a quarter of them unless you name others.
+People change a project's limits in the panel, not through you.
+Importing an image from the web to a disk takes about three times the disk's
+size for a moment. `create_project` says the largest such disk the project
+holds: tell the person when they want a larger one.
 
 ## The tools
 
@@ -86,8 +94,8 @@ one; ask the person for the name first.
 | `delete_app` | `remix delete <kind>/<name> --confirm <name>` | Delete an app that the repo does not manage |
 | `write_app_file` | `remix write <kind>/<name>` | Get an app's file for the repo path (path and text) |
 | `power_server` | `remix server start\|stop\|restart <name>` | Start, stop or restart a server |
-| `deploy_status` | `remix deploys` | See the connected repo, branch, folder, last deployed commit and the encryption key |
-| `connect_repo` | `remix connect` | Get the link where the person connects GitHub in their browser |
+| `deploy_status` | `remix deploys` | See a project's connected repo, branch, folder, last deployed commit and encryption key |
+| `connect_repo` | `remix connect` | Get the link where the person connects GitHub to a project in their browser |
 | `list_domains` | `remix domains` | List domains, where they point, the records to set and whether they are proven |
 | `add_domain` | `remix domains add <host>` | Add a domain and get the records to set |
 | `remove_domain` | `remix domains remove <host> --confirm <host>` | Remove a domain |

@@ -251,7 +251,17 @@ fn announce(login: &Login, kept: &Origin, saved: bool, format: Format) -> anyhow
     let tenants: Vec<String> = person
         .tenants
         .iter()
-        .map(|tenant| format!("{} ({})", tenant.short_name(), name_role(tenant.role)))
+        .map(|tenant| {
+            let project = tenant
+                .project()
+                .map(|name| format!("/{name}"))
+                .unwrap_or_default();
+            format!(
+                "{}{project} ({})",
+                tenant.short_name(),
+                name_role(tenant.role)
+            )
+        })
         .collect();
     let mut message = format!("Signed in as {}.", person.username);
     if !tenants.is_empty() {
@@ -270,7 +280,7 @@ fn announce(login: &Login, kept: &Origin, saved: bool, format: Format) -> anyhow
         json!({
             "signed_in": true,
             "username": person.username,
-            "tenants": person.tenants.iter().map(|tenant| json!({"tenant": tenant.short_name(), "role": tenant.role})).collect::<Vec<_>>(),
+            "tenants": person.tenants.iter().map(|tenant| json!({"tenant": tenant.short_name(), "project": tenant.project(), "role": tenant.role})).collect::<Vec<_>>(),
             "kept_in": kept.to_string(),
         }),
         &message,

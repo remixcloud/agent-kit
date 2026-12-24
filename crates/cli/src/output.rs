@@ -140,6 +140,7 @@ pub fn render(tool: &str, value: &Value, palette: Palette) -> String {
     match tool {
         "whoami" => render_whoami(value, palette),
         "list_projects" => render_projects(value, palette),
+        "create_project" => render_project(value, palette),
         "list_kinds" => render_kinds(value, palette),
         "describe_kind" => render_kind(value, palette),
         "list_apps" => render_apps(value, palette),
@@ -213,7 +214,8 @@ fn render_projects(value: &Value, palette: Palette) -> String {
                 Cell::plain(stringify(&project["project"])),
                 Cell::new(if first { "first" } else { "" }, Tone::Dim),
                 describe_ready(&project["ready"]),
-                Cell::plain(stringify(&project["message"])),
+                Cell::plain(format_sizes(&project["limits"])),
+                Cell::plain(stringify(&project["address"])),
             ]
         })
         .collect();
@@ -222,12 +224,64 @@ fn render_projects(value: &Value, palette: Palette) -> String {
         palette.emphasize(&stringify(&value["tenant"]))
     );
     out.push_str(&format_table(
-        &["PROJECT", "", "READY", "MESSAGE"],
+        &["PROJECT", "", "READY", "LIMITS", "ADDRESS"],
         rows,
         palette,
     ));
+    for project in read_items(&value["projects"]) {
+        if let Some(message) = project["message"].as_str() {
+            out.push_str(&format!("{}: {message}.\n", stringify(&project["project"])));
+        }
+    }
+    let room = &value["new_project"];
+    if let Some(reason) = room["why_not"].as_str() {
+        out.push_str(&format!("You can't make another now: {reason}.\n"));
+    } else if !room["left"].is_null() {
+        out.push_str(&format!(
+            "Left for new projects: {}.\n",
+            format_sizes(&room["left"])
+        ));
+    }
     out.push_str("Pass --project <name> to work in one; leave it out for the first.");
     out
+}
+
+/// The project someone just made, and what is left for another.
+fn render_project(value: &Value, palette: Palette) -> String {
+    let mut out = format!(
+        "Made the project {}, with up to {}.\nIts address: {}\n",
+        palette.emphasize(&stringify(&value["project"])),
+        format_sizes(&value["limits"]),
+        palette.paint(&stringify(&value["address"]), CYAN)
+    );
+    if !value["left"].is_null() {
+        out.push_str(&format!(
+            "Left for new projects: {}.\n",
+            format_sizes(&value["left"])
+        ));
+    }
+    if let Some(largest) = value["largest_web_image_disk_gb"].as_u64() {
+        out.push_str(&format!(
+            "It holds a disk of up to {largest} GB made from an image on the web, since the import takes about three times its size.\n"
+        ));
+    }
+    out.push_str("It is ready in about a minute. `remix projects` says when.");
+    out
+}
+
+/// "4 vCPU, 8 GB memory, 25 GB disk", with the cluster when there is one.
+fn format_sizes(sizes: &Value) -> String {
+    let units = format!(
+        "{} vCPU, {} GB memory, {} GB disk",
+        stringify(&sizes["cpu"]),
+        stringify(&sizes["memory_gb"]),
+        stringify(&sizes["disk_gb"])
+    );
+    if sizes["cluster"] == true {
+        format!("{units}, own cluster")
+    } else {
+        units
+    }
 }
 
 fn render_kinds(value: &Value, palette: Palette) -> String {

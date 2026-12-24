@@ -20,11 +20,11 @@ a local MCP server.
 remix login
 ```
 
-Your browser opens RemixCloud's sign-in page. Choose **Continue with
-RemixCloud** and sign in as you do for the dashboard, with your two-step
-sign-in. When the page says "Signed in", close the tab and go back to your
-terminal. If the browser does not open, `remix` prints the address to open
-yourself. You can sign in only with your RemixCloud account; see
+Your browser opens RemixCloud's sign-in page. Sign in as you always do, with
+your two-step sign-in, or skip this if you're signed in to RemixCloud in that
+browser already. When the page says "Signed in", close the tab and go back to
+your terminal. If the browser does not open, `remix` prints the address to
+open yourself. You can sign in only with your RemixCloud account; see
 [who can sign in](README.md#who-can-sign-in).
 
 On a machine without a browser, such as a server you reach over SSH:
@@ -58,8 +58,8 @@ It ends the sign-in, so it stops working everywhere, and forgets it here.
 | `remix login` | Signs you in. `--device` for a machine without a browser |
 | `remix logout` | Signs you out and forgets the sign-in on this machine |
 | `remix whoami` | You, your organizations, the tenant and your role |
-| `remix projects` | Your projects. Each holds its own apps; the first is your tenant itself |
-| `remix projects create <name>` | Creates a project, for example to keep a staging copy apart from production |
+| `remix projects` | Your projects, with their addresses and limits. Each holds its own apps; the first is your main project |
+| `remix projects create <name>` | Creates a project, for example to keep a staging copy apart from production. `--cpu`, `--memory`, `--disk` and `--cluster` set its limits |
 | `remix kinds` | The kinds of app your tenant can create |
 | `remix kind <Kind>` | A kind's settings, defaults, sizes and how it is priced, for example `remix kind Postgres`. `--full` adds every setting |
 | `remix apps` | Every app, its state, how it is managed and its monthly estimate. `--kind <Kind>` lists one kind |
@@ -69,8 +69,8 @@ It ends the sign-in, so it stops working everywhere, and forgets it here.
 | `remix delete <kind>/<name> --confirm <name>` | Deletes an app and its data. `--confirm` repeats the app's exact name |
 | `remix write <kind>/<name>` | Writes the app's file into your repo's deploy folder. `--folder` for another folder, `--replace` to overwrite |
 | `remix server start\|stop\|restart <name>` | Starts, stops or restarts a server |
-| `remix deploys` | Your connected repo, branch and folder, the last deployed commit and your encryption key |
-| `remix connect` | The link where you connect GitHub in your browser |
+| `remix deploys` | Your connected repo, branch and folder, the last deployed commit and your encryption key. Each project has its own: `--project <name>` picks one |
+| `remix connect` | The link where you connect GitHub in your browser, for your first project or the one `--project <name>` picks |
 | `remix domains` | Your domains, where they point, the records to set and whether they are proven |
 | `remix domains add <host> --target app\|cluster\|redirect --to <name>` | Adds a domain and gives the records to set. `--way record` or `--way nameservers` picks how you connect it |
 | `remix domains remove <host> --confirm <host>` | Removes a domain. `--confirm` repeats the domain |

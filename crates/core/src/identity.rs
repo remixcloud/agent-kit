@@ -169,6 +169,8 @@ impl Role {
 }
 
 /// A tenant the person reaches: its namespace and their strongest role there.
+///
+/// It is an organization's own tenant, whose role holds in every project of it, or one project alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tenant {
     pub namespace: String,
@@ -176,9 +178,93 @@ pub struct Tenant {
 }
 
 impl Tenant {
-    /// The short name, `acme` for `tenant-customers-acme`.
+    /// The organization's name: `acme` for `tenant-customers-acme` and for its project `tenant-customers-acme-shop`.
     pub fn short_name(&self) -> &str {
-        self.namespace.rsplit('-').next().unwrap_or(&self.namespace)
+        self.split().0
+    }
+
+    /// The project's name when this is one project alone, `shop` for `tenant-customers-acme-shop`.
+    pub fn project(&self) -> Option<&str> {
+        self.split().1
+    }
+
+    /// The namespace of the organization's own tenant, which its projects' namespaces start with.
+    fn home(&self) -> &str {
+        match self.project() {
+            Some(project) => &self.namespace[..self.namespace.len() - project.len() - 1],
+            None => &self.namespace,
+        }
+    }
+
+    /// The organization's name and the project's, if any.
+    fn split(&self) -> (&str, Option<&str>) {
+        match self.namespace.strip_prefix(CUSTOMERS_PREFIX) {
+            Some(names) => match names.split_once('-') {
+                Some((organization, project)) => (organization, Some(project)),
+                None => (names, None),
+            },
+            None => (
+                self.namespace.rsplit('-').next().unwrap_or(&self.namespace),
+                None,
+            ),
+        }
+    }
+}
+
+/// What the person holds in one organization: a role in all of it, projects alone, or both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holding {
+    /// The organization's name, which is its first project's too.
+    pub name: String,
+    /// The namespace of the organization's own tenant.
+    pub namespace: String,
+    /// The role in every project of the organization, when the person holds its own tenant.
+    pub role: Option<Role>,
+    /// The projects the person holds alone, by name.
+    pub projects: Vec<(String, Role)>,
+}
+
+impl Holding {
+    /// The role in a project, or in the first one when it is `None`, if the person reaches it.
+    pub fn role_in(&self, project: Option<&str>) -> Option<Role> {
+        let alone = project.and_then(|name| {
+            self.projects
+                .iter()
+                .find(|(held, _)| held == name)
+                .map(|(_, role)| *role)
+        });
+        self.role.max(alone)
+    }
+
+    /// The project to work in when a call names none: the first one, or the only one the person holds.
+    /// `None` is the first one.
+    pub fn default_project(&self) -> Result<Option<&str>, Error> {
+        match (self.role, self.projects.as_slice()) {
+            (Some(_), _) => Ok(None),
+            (None, [(only, _)]) => Ok(Some(only)),
+            (None, _) => Err(Error::Input(format!(
+                "you reach several projects of {}, name one as `project`: {}",
+                self.name,
+                self.list_projects()
+            ))),
+        }
+    }
+
+    /// The refusal for a project the person doesn't reach, with the ones they do.
+    pub fn refuse(&self, project: &str) -> Error {
+        Error::Input(format!(
+            "you have no access to the project `{project}`; you reach these of {}: {}",
+            self.name,
+            self.list_projects()
+        ))
+    }
+
+    fn list_projects(&self) -> String {
+        self.projects
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -205,29 +291,60 @@ impl Person {
         }
     }
 
-    /// The tenant a call works in: the one named, or the only one the person has.
-    pub fn pick_tenant(&self, wanted: Option<&str>) -> Result<Tenant, Error> {
+    /// What the person holds in the organization a call works in: the one named, or the only one they have.
+    pub fn pick(&self, wanted: Option<&str>) -> Result<Holding, Error> {
+        let holdings = self.list_holdings();
         match wanted {
-            Some(name) => self
-                .tenants
-                .iter()
-                .find(|tenant| tenant.namespace == name || tenant.short_name() == name)
-                .cloned()
+            Some(name) => holdings
+                .into_iter()
+                .find(|held| held.name == name || held.namespace == name)
                 .ok_or_else(|| {
                     Error::Input(format!("you have no access to a tenant named `{name}`"))
                 }),
-            None => match self.tenants.as_slice() {
+            None => match holdings.as_slice() {
                 [only] => Ok(only.clone()),
                 [] => Err(Error::Refused("this sign-in reaches no tenant yet".into())),
                 many => Err(Error::Input(format!(
                     "you reach several tenants, name one: {}",
                     many.iter()
-                        .map(|tenant| tenant.short_name())
+                        .map(|held| held.name.as_str())
                         .collect::<Vec<_>>()
                         .join(", ")
                 ))),
             },
         }
+    }
+
+    /// True when the person's groups give them every organization of theirs whole, its first project included.
+    pub fn holds_whole(&self) -> bool {
+        let holdings = self.list_holdings();
+        !holdings.is_empty() && holdings.iter().all(|held| held.role.is_some())
+    }
+
+    /// The person's tenants by organization, in the order of their names.
+    fn list_holdings(&self) -> Vec<Holding> {
+        let mut holdings: Vec<Holding> = Vec::new();
+        for tenant in &self.tenants {
+            let index = holdings
+                .iter()
+                .position(|held| held.namespace == tenant.home())
+                .unwrap_or_else(|| {
+                    holdings.push(Holding {
+                        name: tenant.short_name().to_string(),
+                        namespace: tenant.home().to_string(),
+                        role: None,
+                        projects: Vec::new(),
+                    });
+                    holdings.len() - 1
+                });
+            match tenant.project() {
+                Some(project) => holdings[index]
+                    .projects
+                    .push((project.to_string(), tenant.role)),
+                None => holdings[index].role = Some(tenant.role),
+            }
+        }
+        holdings
     }
 }
 
@@ -319,19 +436,84 @@ mod tests {
 
     #[test]
     fn picks_the_only_tenant_or_asks() {
-        let person = Person {
+        let person = make_person(&["tenant-customers-acme-admin"]);
+        assert_eq!(
+            person.pick(None).map(|held| held.namespace).ok(),
+            Some("tenant-customers-acme".into())
+        );
+        assert!(person.pick(Some("acme")).is_ok());
+        assert!(person.pick(Some("tenant-customers-acme")).is_ok());
+        assert!(person.pick(Some("globex")).is_err());
+        assert!(make_person(&[]).pick(None).is_err());
+    }
+
+    #[test]
+    fn a_role_in_the_organization_holds_in_every_project() {
+        let held = make_person(&[
+            "tenant-customers-acme-view",
+            "tenant-customers-acme-shop-admin",
+        ])
+        .pick(None)
+        .unwrap();
+        assert_eq!(held.default_project().unwrap(), None);
+        assert!(make_person(&["tenant-customers-acme-view"]).holds_whole());
+        assert_eq!(held.role_in(None), Some(Role::View));
+        assert_eq!(held.role_in(Some("blog")), Some(Role::View));
+        assert_eq!(held.role_in(Some("shop")), Some(Role::Admin));
+    }
+
+    #[test]
+    fn projects_alone_belong_to_their_organization_and_reach_nothing_else() {
+        let held = make_person(&[
+            "tenant-customers-acme-shop-admin",
+            "tenant-customers-acme-blog-view",
+        ])
+        .pick(Some("acme"))
+        .unwrap();
+        assert_eq!(held.name, "acme");
+        assert_eq!(held.namespace, "tenant-customers-acme");
+        assert_eq!(held.role_in(Some("shop")), Some(Role::Admin));
+        assert_eq!(held.role_in(Some("blog")), Some(Role::View));
+        assert_eq!(held.role_in(Some("art")), None);
+        assert_eq!(held.role_in(None), None);
+        let question = held.default_project().unwrap_err().to_string();
+        assert!(question.contains("blog, shop"), "{question}");
+
+        let only = make_person(&["tenant-customers-acme-shop-view"])
+            .pick(None)
+            .unwrap();
+        assert_eq!(only.default_project().unwrap(), Some("shop"));
+    }
+
+    #[test]
+    fn two_organizations_are_told_apart_by_their_own_names() {
+        let person = make_person(&[
+            "tenant-customers-acme-shop-view",
+            "tenant-customers-globex-shop-admin",
+        ]);
+        let question = person.pick(None).unwrap_err().to_string();
+        assert!(question.contains("acme, globex"), "{question}");
+        // A project's name is no organization's.
+        assert!(person.pick(Some("shop")).is_err());
+        assert!(!person.holds_whole());
+        assert!(
+            !make_person(&[
+                "tenant-customers-acme-view",
+                "tenant-customers-globex-shop-admin"
+            ])
+            .holds_whole()
+        );
+        assert!(!make_person(&[]).holds_whole());
+    }
+
+    fn make_person(names: &[&str]) -> Person {
+        Person {
             subject: "1".into(),
             username: "rc-1".into(),
             email: None,
             name: None,
-            tenants: tenants_from_groups(&groups(&["tenant-customers-acme-admin"])),
-        };
-        assert_eq!(
-            person.pick_tenant(None).map(|tenant| tenant.namespace).ok(),
-            Some("tenant-customers-acme".into())
-        );
-        assert!(person.pick_tenant(Some("acme")).is_ok());
-        assert!(person.pick_tenant(Some("globex")).is_err());
+            tenants: tenants_from_groups(&groups(names)),
+        }
     }
 
     const ID: &str = "rc-0b6f3c1e-2d4a-4f8b-9c7e-5a1d3e2f4b6c";

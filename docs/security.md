@@ -6,8 +6,9 @@ You stay in charge. These are the rules every part of the agent kit follows.
 
 When you connect an agent, it signs in as you. It gets exactly your rights in
 the dashboard: the organizations you belong to, and your role in each. If you
-can only view a tenant, so can your agent. The RemixCloud MCP server holds no
-key of its own; it acts only with your sign-in. Between calls it keeps
+can only view a project, so can your agent, and it can't see a project that
+you can't. The RemixCloud MCP server holds no key of its own; it acts only
+with your sign-in. Between calls it keeps
 nothing about you but short-lived sign-in tokens in memory.
 
 ## You approve every agent

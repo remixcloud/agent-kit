@@ -77,7 +77,7 @@ pub async fn load(session: &Session, project: Option<String>) -> Snapshot {
     let (projects, apps, deploys, domains, month) = join!(
         tools::call(session, "list_projects", json!({})),
         tools::call(session, "list_apps", json!({ "project": project })),
-        tools::call(session, "deploy_status", json!({})),
+        tools::call(session, "deploy_status", json!({ "project": project })),
         tools::call(session, "list_domains", json!({})),
         tools::call(session, "usage", json!({})),
     );

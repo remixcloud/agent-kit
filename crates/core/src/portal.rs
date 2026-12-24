@@ -13,7 +13,7 @@ use tokio::sync::OnceCell;
 use url::Url;
 
 use crate::Error;
-use crate::names::{address, check_host, check_organization};
+use crate::names::{address, check_host, check_organization, check_project};
 use crate::plan::check_approval;
 
 /// A client of the portal API.
@@ -77,7 +77,7 @@ impl PortalClient {
         .await
     }
 
-    /// The connected repo, branch and folder, the last deployed commit and the encryption key.
+    /// The first project's connected repo, branch and folder, the last deployed commit and the encryption key.
     pub async fn git(&self, organization: &str) -> Result<Value, Error> {
         check_organization(organization)?;
         let panel = format!("orgs/{organization}/tenant/github");
@@ -85,10 +85,19 @@ impl PortalClient {
             .await
     }
 
+    /// The same for any project, by its ID from `projects`.
+    pub async fn project_git(&self, organization: &str, project: &str) -> Result<Value, Error> {
+        check_organization(organization)?;
+        check_project(project)?;
+        let panel = format!("orgs/{organization}/projects/{project}/github");
+        let path = ["orgs", organization, "projects", project, "github"];
+        self.read(&path, "deploy status", &panel).await
+    }
+
     /// The organization's projects.
     pub async fn projects(&self, organization: &str) -> Result<Value, Error> {
         check_organization(organization)?;
-        let panel = format!("orgs/{organization}");
+        let panel = format!("orgs/{organization}/projects");
         self.read(&["orgs", organization, "projects"], "projects", &panel)
             .await
     }
@@ -96,7 +105,7 @@ impl PortalClient {
     /// Creates a project.
     pub async fn create_project(&self, organization: &str, body: &Value) -> Result<Value, Error> {
         check_organization(organization)?;
-        let panel = format!("orgs/{organization}");
+        let panel = format!("orgs/{organization}/projects/new");
         let path = ["orgs", organization, "projects"];
         self.send(Method::POST, &path, Some(body), "creating projects", &panel)
             .await
@@ -279,7 +288,8 @@ async fn checked(response: Response) -> Result<Value, Error> {
         }
         "insufficient_scope" => "the portal token lacks the `resources` scope for this".to_string(),
         "rate_limited" => "too many requests; wait a minute".to_string(),
-        other => other.replace('_', " "),
+        "above_room" => describe_left(&body["left"]),
+        other => explain(other).map_or_else(|| other.replace('_', " "), str::to_string),
     };
     Err(Error::Api {
         service: "the portal API",
@@ -289,9 +299,62 @@ async fn checked(response: Response) -> Result<Value, Error> {
     })
 }
 
+/// What a refusal of a project means, in words an agent can pass on, or nothing for other codes.
+pub fn explain(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "no_tenant" => {
+            "the organization has no first project yet; an owner or an admin orders it in the panel"
+        }
+        "main_not_ready" => "the first project is not ready yet; try again in a minute",
+        "project_name_taken" => "the organization has a project with this name; choose another",
+        "project_name_in_use" => {
+            "a cluster or an app in the first project has the address this name would get; choose another"
+        }
+        "too_many_projects" => "the organization has as many projects as it can have",
+        "above_room" => {
+            "nothing is left of the organization's limits; raise them in the panel, or lower a project's"
+        }
+        "usage_unknown" => "we can't tell what is left right now; try again in a few minutes",
+        "billing_not_ready" => {
+            "the organization has no card yet; someone who manages billing adds one in the panel"
+        }
+        "organization_suspended" => {
+            "the organization is suspended; someone who manages billing pays the open invoice in the panel"
+        }
+        "organization_closed" => "the organization is closed",
+        _ => return None,
+    })
+}
+
+/// Why limits past what is left were refused, with the largest that fit when any do.
+fn describe_left(left: &Value) -> String {
+    match (
+        left["cpu"].as_u64(),
+        left["memoryGib"].as_u64(),
+        left["storageGib"].as_u64(),
+    ) {
+        (Some(cpu), Some(memory), Some(disk)) => format!(
+            "the limits are past what is left of the organization's; the largest that fit are {cpu} vCPU, {memory} GB of memory and {disk} GB of disk"
+        ),
+        _ => explain("above_room").unwrap_or_default().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_project_says_what_is_left() {
+        let left = serde_json::json!({ "cpu": 4, "memoryGib": 6, "storageGib": 25 });
+        assert!(
+            describe_left(&left).ends_with("4 vCPU, 6 GB of memory and 25 GB of disk"),
+            "{}",
+            describe_left(&left)
+        );
+        assert!(describe_left(&Value::Null).starts_with("nothing is left"));
+        assert_eq!(explain("not_found"), None);
+    }
 
     #[test]
     fn templates_paths() {
@@ -306,6 +369,10 @@ mod tests {
         );
         assert_eq!(template("tokens/current"), "tokens/current");
         assert_eq!(template("changes"), "changes");
+        assert_eq!(
+            template("orgs/0b1c/projects"),
+            template("orgs/{id}/projects")
+        );
         assert_eq!(
             template("changes/{change}/approve"),
             template("changes/7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e01/approve")

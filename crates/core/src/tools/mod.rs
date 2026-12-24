@@ -6,6 +6,7 @@
 mod access;
 mod apps;
 mod portal;
+mod projects;
 mod specs;
 
 use std::collections::HashMap;
@@ -19,7 +20,7 @@ use url::Url;
 
 use crate::Error;
 use crate::apps::AppsClient;
-use crate::identity::{Person, Tenant};
+use crate::identity::{Holding, Person, Role};
 use crate::plan::PlanKey;
 use crate::portal::PortalClient;
 
@@ -78,20 +79,14 @@ impl Session {
         }
     }
 
-    /// The tenant a call works in.
-    pub fn tenant(&self, wanted: Option<&str>) -> Result<Tenant, Error> {
-        self.person.pick_tenant(wanted.or(self.tenant.as_deref()))
+    /// What the person holds in the organization a call works in.
+    pub fn holding(&self, tenant: Option<&str>) -> Result<Holding, Error> {
+        self.person.pick(tenant.or(self.tenant.as_deref()))
     }
 
-    /// The tenant and the project a call works in.
+    /// The organization and the project a call works in, with the person's role there.
     pub fn scope(&self, tenant: Option<&str>, project: Option<&str>) -> Result<Scope, Error> {
-        let tenant = self.tenant(tenant)?;
-        Scope::new(tenant, project)
-    }
-
-    /// The apps client for a tenant's own namespace, its first project.
-    pub fn apps(&self, tenant: &Tenant) -> Arc<AppsClient> {
-        self.apps_at(&tenant.namespace)
+        Scope::new(&self.holding(tenant)?, project)
     }
 
     /// The apps client for a namespace, made once per namespace.
@@ -111,31 +106,35 @@ impl Session {
     }
 }
 
-/// A project: the organization's tenant itself, or one of its sub-tenants.
+/// A project a person reaches: the organization's tenant itself, or one of its sub-tenants.
 #[derive(Debug, Clone)]
 pub struct Scope {
-    pub tenant: Tenant,
+    /// The organization's name, which is its first project's too.
+    pub tenant: String,
     pub project: String,
     pub namespace: String,
+    /// What the person may do in this project.
+    pub role: Role,
 }
 
 impl Scope {
-    /// The project named, or the tenant's first project, which is the tenant itself.
-    fn new(tenant: Tenant, project: Option<&str>) -> Result<Self, Error> {
-        let first = tenant.short_name().to_string();
-        let wanted = project
-            .map(str::trim)
-            .filter(|name| !name.is_empty() && *name != first);
+    /// The project named, or the one to work in when none is: the first, or the only one the person holds.
+    fn new(held: &Holding, project: Option<&str>) -> Result<Self, Error> {
+        let named = project.map(str::trim).filter(|name| !name.is_empty());
+        let wanted = match named {
+            Some(name) => Some(name).filter(|name| *name != held.name && *name != held.namespace),
+            None => held.default_project()?,
+        };
         let Some(name) = wanted else {
-            let namespace = tenant.namespace.clone();
             return Ok(Self {
-                tenant,
-                project: first,
-                namespace,
+                tenant: held.name.clone(),
+                project: held.name.clone(),
+                namespace: held.namespace.clone(),
+                role: held.role_in(None).ok_or_else(|| held.refuse(&held.name))?,
             });
         };
         let name = name
-            .strip_prefix(&format!("{}-", tenant.namespace))
+            .strip_prefix(&format!("{}-", held.namespace))
             .unwrap_or(name);
         let fine = name
             .chars()
@@ -146,11 +145,11 @@ impl Scope {
                 "`{name}` is not a project name; list_projects names them"
             )));
         }
-        let namespace = format!("{}-{name}", tenant.namespace);
         Ok(Self {
-            tenant,
+            tenant: held.name.clone(),
             project: name.to_string(),
-            namespace,
+            namespace: format!("{}-{name}", held.namespace),
+            role: held.role_in(Some(name)).ok_or_else(|| held.refuse(name))?,
         })
     }
 }
@@ -167,8 +166,8 @@ pub async fn call(session: &Session, name: &str, input: Value) -> Outcome {
     let input = if input.is_null() { json!({}) } else { input };
     let result = match name {
         "whoami" => portal::whoami(session).await,
-        "list_projects" => apps::list_projects(session, input).await,
-        "create_project" => portal::create_project(session, input).await,
+        "list_projects" => projects::list_projects(session, input).await,
+        "create_project" => projects::create_project(session, input).await,
         "list_kinds" => apps::list_kinds(session, input).await,
         "describe_kind" => apps::describe_kind(session, input).await,
         "list_apps" => apps::list_apps(session, input).await,
