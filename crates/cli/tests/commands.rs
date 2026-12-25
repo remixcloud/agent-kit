@@ -21,6 +21,7 @@ use axum::routing::{get, post, put};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use parking_lot::Mutex;
+use remix_core::price::estimate;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -83,6 +84,10 @@ struct Fake {
     listed: Mutex<Vec<String>>,
     /// The changes kept for their approval in the panel, oldest first.
     changes: Mutex<Vec<Value>>,
+    /// Everything the panel was asked about, oldest first.
+    asked: Mutex<Vec<Value>>,
+    /// The rule every change breaks from now on, or nothing while the panel goes by the price.
+    rule: Mutex<Option<&'static str>>,
 }
 
 type Shared = Arc<Fake>;
@@ -106,6 +111,7 @@ fn make_object(kind: &str, name: &str, labels: Value, spec: Value, version: u64)
 fn name_kind(plural: &str) -> &'static str {
     match plural {
         "postgreses" => "Postgres",
+        "vmdisks" => "VMDisk",
         _ => "VMInstance",
     }
 }
@@ -141,6 +147,7 @@ async fn serve_discovery(headers: HeaderMap) -> Response {
         "groupVersion": "apps.cozystack.io/v1alpha1",
         "resources": [
             {"name": "postgreses", "singularName": "postgres", "kind": "Postgres", "namespaced": true, "verbs": ["create", "delete", "get", "list", "update", "watch"]},
+            {"name": "vmdisks", "singularName": "vmdisk", "kind": "VMDisk", "namespaced": true, "verbs": ["create", "delete", "get", "list", "update", "watch"]},
             {"name": "vminstances", "singularName": "vminstance", "kind": "VMInstance", "namespaced": true, "verbs": ["create", "delete", "get", "list", "update", "watch"]},
         ],
     }))
@@ -328,7 +335,7 @@ async fn serve_projects(headers: HeaderMap) -> Json<Value> {
     Json(json!({ "projects": projects, "room": null }))
 }
 
-/// The repo a project deploys from: a folder of its own in the one repo.
+/// The repo a project deploys from: one repo, with a folder for each project.
 async fn serve_repo(Route(parts): Route<Vec<String>>) -> Json<Value> {
     let folder = match parts.get(1) {
         Some(project) => format!("deploy-{project}"),
@@ -364,6 +371,15 @@ async fn ask_change(
             Json(json!({"error": "invalid_request"})),
         )
             .into_response();
+    }
+    fake.asked.lock().push(body.clone());
+    let kind = body["kind"].as_str().unwrap_or_default();
+    let raises = body["before"].is_null()
+        || estimate(kind, &body["after"]).raises(&estimate(kind, &body["before"]));
+    let broken = (*fake.rule.lock()).or((!raises).then_some("price_not_raised"));
+    if let Some(rule) = broken.filter(|rule| *rule != "none") {
+        let refusal = json!({"error": "invalid_request", "field": "after", "rule": rule});
+        return (StatusCode::BAD_REQUEST, Json(refusal)).into_response();
     }
     let mut changes = fake.changes.lock();
     let id = format!("7c1d2e3f-4a5b-4c6d-8e9f-{:012x}", changes.len() + 1);
@@ -567,6 +583,81 @@ async fn apps_lists_the_fakes_apps_as_json() {
     assert_eq!(answer["apps"][1]["source"], "repo");
 }
 
+/// Some GB of a disk come free with the memory of its server once the price list says so, so the price of
+/// the disk by itself needs the server beside it. By every list both answers are the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_costs_the_same_by_itself_and_in_the_list() {
+    let (base, fake) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    for (plural, name, spec) in [
+        ("vmdisks", "saves", json!({"storage": "15Gi"})),
+        ("vmdisks", "worlds", json!({"storage": "15Gi"})),
+        (
+            "vminstances",
+            "games",
+            json!({"instanceType": "u1.medium", "disks": [{"name": "worlds"}, {"name": "saves"}]}),
+        ),
+    ] {
+        let app = make_object(name_kind(plural), name, json!({}), spec, 1);
+        fake.apps.lock().insert((plural.into(), name.into()), app);
+    }
+
+    let listed = parse_json(&run_signed(&base, folder.path(), &["apps", "--json"]).await);
+    let apps = listed["apps"].as_array().unwrap();
+    let price_of = |name: &str| {
+        let app = apps.iter().find(|app| app["name"] == name).unwrap();
+        app["estimated_eur_month"].as_f64().unwrap()
+    };
+    let total: f64 = apps
+        .iter()
+        .map(|app| app["estimated_eur_month"].as_f64().unwrap())
+        .sum();
+    assert_eq!(listed["estimated_eur_month"], json!(total));
+    let limited = remix_core::price::find_list(remix_core::plan::now())
+        .included
+        .is_some();
+    let expected = if limited { (0.0, 6.0) } else { (15.0, 15.0) };
+    assert_eq!((price_of("saves"), price_of("worlds")), expected);
+
+    for name in ["saves", "worlds"] {
+        let words = ["app", &format!("vmdisk/{name}"), "--json"];
+        let alone = parse_json(&run_signed(&base, folder.path(), &words).await);
+        assert_eq!(alone["estimated_eur_month"], json!(price_of(name)));
+    }
+}
+
+/// The price list in force says how much vCPU a size may have for its memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_size_with_too_much_vcpu_is_refused_once_the_list_limits_it() {
+    let (base, fake) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let sized = |cpu: &str| json!({"resources": {"cpu": cpu, "memory": "4Gi"}});
+    for cpu in ["4", "5"] {
+        let values = sized(cpu).to_string();
+        std::fs::write(folder.path().join("wide.yaml"), values).unwrap();
+        for command in ["plan", "write"] {
+            let words = [command, "VMInstance/wide", "-f", "wide.yaml"];
+            let output = run_signed(&base, folder.path(), &words).await;
+            let refused = remix_core::price::check_shape("VMInstance", &sized(cpu), None);
+            assert_eq!(
+                exit_code(&output) == 0,
+                refused.is_none(),
+                "{command} {cpu}"
+            );
+            let said = String::from_utf8_lossy(&output.stderr).to_string();
+            assert_eq!(said.contains("here at most 4"), refused.is_some(), "{said}");
+        }
+        let asked = fake.changes.lock().drain(..).count();
+        let refused = remix_core::price::check_shape("VMInstance", &sized(cpu), None);
+        assert_eq!(
+            asked,
+            usize::from(refused.is_none()),
+            "nobody is asked to approve it"
+        );
+        let _ = std::fs::remove_dir_all(folder.path().join("deploy"));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_raise_applies_with_its_plan_once_approved_in_the_portal() {
     let (base, fake) = start(false).await;
@@ -710,6 +801,85 @@ async fn a_smaller_change_applies_with_a_plan_from_the_chat() {
         fake.apps.lock()[&("postgreses".into(), "main".into())]["spec"]["replicas"],
         1
     );
+}
+
+/// The panel alone says whether a change raises the bill, by its own price list.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_panel_decides_which_change_needs_an_approval() {
+    let (base, fake) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let smaller = ["plan", "postgres/main", "--set", "replicas=1"];
+    let plan = async || run_signed(&base, folder.path(), &smaller).await;
+
+    // It keeps a change that looks cheaper here, so the person approves it there.
+    *fake.rule.lock() = Some("none");
+    let kept = parse_json(&plan().await);
+    assert!(
+        kept["plan_id"].as_str().unwrap().starts_with("a1."),
+        "{kept}"
+    );
+    assert_eq!(kept["approval"]["needed"], true);
+
+    // It goes by another list than this kit, so the kit has no price to tell.
+    *fake.rule.lock() = Some("prices_changed_update_remix");
+    let refused = plan().await;
+    assert_eq!(exit_code(&refused), 1);
+    let said = String::from_utf8_lossy(&refused.stderr).to_string();
+    assert!(said.contains("update `remix`"), "{said}");
+    let list = &remix_core::price::find_list(remix_core::plan::now()).from;
+    assert!(
+        fake.asked
+            .lock()
+            .iter()
+            .all(|asked| asked["list"] == json!(list))
+    );
+}
+
+/// A server's price moves its disks' prices, so the panel gets both, and nothing that may be a secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_a_server_names_its_disks() {
+    let (base, fake) = start(false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let game = json!({
+        "resources": {"cpu": "8", "memory": "16Gi"},
+        "disks": [{"name": "worlds"}],
+        "cloudInit": "password: hunter2",
+    });
+    for (plural, name, spec) in [
+        ("vminstances", "game", game),
+        (
+            "vmdisks",
+            "worlds",
+            json!({"storage": "80Gi", "source": {"http": "hunter2"}}),
+        ),
+        ("vmdisks", "spare", json!({"storage": "10Gi"})),
+    ] {
+        let app = make_object(name_kind(plural), name, json!({}), spec, 1);
+        fake.apps.lock().insert((plural.into(), name.into()), app);
+    }
+    std::fs::write(folder.path().join("game.yaml"), "disks: []\n").unwrap();
+    let words = ["plan", "vminstance/game", "-f", "game.yaml"];
+    let plan = parse_json(&run_signed(&base, folder.path(), &words).await);
+    let asked = fake.asked.lock().last().cloned().unwrap();
+    assert_eq!(
+        asked["beside"],
+        json!([{"kind": "VMDisk", "name": "worlds", "settings": {"storage": "80Gi"}}])
+    );
+    let bundled = remix_core::price::find_list(remix_core::plan::now())
+        .included
+        .is_some();
+    let change = if bundled { 48.0 } else { 0.0 };
+    assert_eq!(plan["price"]["change_eur_month"], json!(change), "{plan}");
+
+    let words = ["plan", "vmdisk/worlds", "--set", "storage=90Gi"];
+    run_signed(&base, folder.path(), &words).await;
+    let asked = fake.asked.lock().last().cloned().unwrap();
+    assert_eq!(asked["beside"][0]["name"], "game");
+    assert_eq!(
+        asked["beside"][0]["settings"]["disks"],
+        json!([{"name": "worlds"}])
+    );
+    assert!(!asked["beside"].to_string().contains("hunter2"), "{asked}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

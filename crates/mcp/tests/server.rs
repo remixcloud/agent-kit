@@ -852,6 +852,7 @@ async fn a_change_that_lowers_the_price_applies_from_the_chat() {
 #[tokio::test]
 async fn a_change_that_keeps_the_price_applies_from_the_chat() {
     let harness = Harness::start().await;
+    harness.realm.refuse_portal.store(false, Ordering::SeqCst);
     let token = harness.realm.issue_token();
     let change = json!({ "kind": "Postgres", "name": "existing", "values": { "size": "10Gi" } });
     let planned = plan(&harness, &token, &change).await;
@@ -871,6 +872,19 @@ async fn a_change_that_raises_the_bill_waits_while_approvals_are_closed() {
     assert!(planned["plan_id"].is_null(), "{planned}");
     assert_eq!(planned["approval"]["available"], false);
     assert!(planned["next"].as_str().unwrap().contains("dashboard"));
+}
+
+/// Only the panel can say that a change doesn't raise the bill, so without it nothing is planned.
+#[tokio::test]
+async fn a_change_that_lowers_the_price_waits_too_while_the_panel_is_closed() {
+    let harness = Harness::start().await;
+    let token = harness.realm.issue_token();
+    let change = json!({ "kind": "Postgres", "name": "existing", "values": { "replicas": 1 } });
+    let planned = plan(&harness, &token, &change).await;
+    assert!(planned["price"]["change_eur_month"].as_f64().unwrap() < 0.0);
+    assert!(planned["plan_id"].is_null(), "{planned}");
+    let next = planned["next"].as_str().unwrap();
+    assert!(next.contains("The panel says whether"), "{next}");
 }
 
 #[tokio::test]

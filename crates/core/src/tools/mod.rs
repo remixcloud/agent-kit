@@ -5,6 +5,7 @@
 
 mod access;
 mod apps;
+mod domains;
 mod portal;
 mod projects;
 mod specs;
@@ -179,9 +180,9 @@ pub async fn call(session: &Session, name: &str, input: Value) -> Outcome {
         "power_server" => apps::power_server(session, input).await,
         "deploy_status" => portal::deploy_status(session, input).await,
         "connect_repo" => portal::connect_repo(session, input).await,
-        "list_domains" => portal::list_domains(session, input).await,
-        "add_domain" => portal::add_domain(session, input).await,
-        "remove_domain" => portal::remove_domain(session, input).await,
+        "list_domains" => domains::list_domains(session, input).await,
+        "add_domain" => domains::add_domain(session, input).await,
+        "remove_domain" => domains::remove_domain(session, input).await,
         "list_people" => portal::list_people(session, input).await,
         "usage" => portal::usage(session, input).await,
         "list_invoices" => portal::list_invoices(session, input).await,

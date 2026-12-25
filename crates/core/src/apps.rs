@@ -363,6 +363,7 @@ async fn checked(response: Response) -> Result<Response, Error> {
         status: status.as_u16(),
         reason: field("reason")
             .unwrap_or_else(|| status.canonical_reason().unwrap_or("error").to_string()),
+        rule: None,
         message: field("message").unwrap_or_else(|| text.chars().take(300).collect()),
     })
 }

@@ -1,11 +1,32 @@
 {
-  "rates": {
-    "vcpuMonth": 10,
-    "memoryGbMonth": 5,
-    "diskGbMonth": 1
+  "first": {
+    "from": "2026-11-12",
+    "startsAt": 1794441600,
+    "vcpuCents": 1000,
+    "memoryGbCents": 500,
+    "diskGbCents": 100,
+    "included": null,
+    "vcpuPerGbMost": null
   },
+  "later": [
+    {
+      "from": "2026-12-25",
+      "startsAt": 1798156800,
+      "vcpuCents": 300,
+      "memoryGbCents": 600,
+      "diskGbCents": 60,
+      "included": {
+        "vcpuPerGb": 0.5,
+        "diskGbPerGb": 5,
+        "vcpuMost": 8,
+        "diskGbMost": 80
+      },
+      "vcpuPerGbMost": 1
+    }
+  ],
   "clusterMonth": 100,
-  "registryMonth": 30,
+  "registryMonth": 49,
+  "addressMonth": 15,
   "bucket": {
     "price": 2,
     "gb": 100

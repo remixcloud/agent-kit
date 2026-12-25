@@ -3,10 +3,10 @@
 use serde_json::{Value, json};
 
 use super::projects::{Place, place};
-use super::specs::{AddDomain, InOrganization, InProject, RemoveDomain};
+use super::specs::{InOrganization, InProject};
 use super::{Session, parse};
 use crate::Error;
-use crate::names::{check_host, check_organization};
+use crate::names::check_organization;
 
 pub async fn whoami(session: &Session) -> Result<Value, Error> {
     let person = &session.person;
@@ -59,34 +59,6 @@ fn connect_page(place: &Place) -> String {
         Some(project) => format!("orgs/{organization}/projects/{project}/github"),
         None => format!("orgs/{organization}/tenant/github"),
     }
-}
-
-pub async fn list_domains(session: &Session, input: Value) -> Result<Value, Error> {
-    let organization = organization(session, input).await?;
-    session.portal.domains(&organization).await
-}
-
-pub async fn add_domain(session: &Session, input: Value) -> Result<Value, Error> {
-    let args: AddDomain = parse(input)?;
-    let organization = pick(session, args.organization.clone()).await?;
-    let host = args.host.trim().to_lowercase();
-    check_host(&host)?;
-    let body = json!({ "host": host, "target": args.target, "to": args.to, "way": args.way });
-    session.portal.add_domain(&organization, &body).await
-}
-
-pub async fn remove_domain(session: &Session, input: Value) -> Result<Value, Error> {
-    let args: RemoveDomain = parse(input)?;
-    if args.confirm_host != args.host {
-        return Err(Error::Refused(
-            "confirm_host must repeat the domain exactly; ask the person to confirm".into(),
-        ));
-    }
-    let organization = pick(session, args.organization.clone()).await?;
-    session
-        .portal
-        .remove_domain(&organization, &args.host.to_lowercase())
-        .await
 }
 
 pub async fn list_people(session: &Session, input: Value) -> Result<Value, Error> {

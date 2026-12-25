@@ -1,99 +1,149 @@
 ---
 name: domains
-description: Attach the person's own domain (like shop.example.com or example.com) to their RemixCloud apps, site or cluster. Covers add_domain, the DNS records for each way to connect (a CNAME, an ALIAS at the bare domain, or RemixCloud's nameservers), the ownership proof, waiting for it, and explaining each step to someone who has never touched DNS. Use when the person wants their own web address, asks about DNS records, or a domain does not work yet.
+description: Connect a domain the person owns (like shop.example.com or example.com) to their RemixCloud apps, servers, sites or cluster, or send its visitors on to another address. Covers add_domain, RemixCloud's nameservers or records at the person's DNS, the proof that the domain is theirs, their mail records, waiting for it, and explaining each step to someone who has never touched DNS. Use when the person wants their own web address, asks about DNS records or nameservers, wants to move a domain, or a domain does not work.
 ---
 
 # Domains
 
-Every tenant already has a free address under `remixcloud.net`. A domain the
-person owns, such as `example.com`, can point at their apps too. HTTPS
-certificates come by themselves once the domain is proven and points at
-RemixCloud.
+Every project has a free address under `remixcloud.net`. A domain the person
+owns, such as `example.com`, can open their apps too. RemixCloud secures it
+with https and renews that by itself. The domain stays registered where the
+person bought it, and connecting it costs nothing.
 
 ## 1. Find out what they have
 
 Ask, in plain words:
 
-- Which address do they want: the bare domain (`example.com`), a subdomain
-  (`shop.example.com`), or both (`example.com` and `www.example.com`)?
-- Where did they buy the domain, and who runs its DNS today? Often it is the
-  same company. If they do not know, ask them to look at where they pay for
-  the domain each year.
-- Does the domain already carry their email? If so, take care with way 3
-  below.
+- Which address do they want: the whole domain (`example.com`), one name
+  inside it (`shop.example.com`), or both (`example.com` and
+  `www.example.com`)?
+- What should people see there: a site or an app, a server and its port,
+  their cluster, or another address that visitors go on to?
+- Where did they buy the domain? If they do not know, ask whom they pay for
+  it each year.
+- **Do they get mail at the domain?** This decides how careful the next step
+  has to be.
 
-## 2. Add the domain
+Call `list_domains` first. If the domain is there already, go to step 4.
 
-Call `add_domain` (`remix domains add <host>`) for each host, for example
-`shop.example.com`. It answers the records to set and where the domain
-points. Call `list_domains` (`remix domains`) any time to see the records
-again and whether each domain is proven.
+## 2. Pick a way to connect
 
-The place a domain points is its **target**:
-
-- an app or a site of the person: `edge.remixcloud.net`;
-- a cluster of their own on its own balancer: the cluster's own name,
-  `<cluster>.<customer>.remixcloud.net`, as the tool gives it.
-
-Use the exact names and values the tool answers. Never invent a record.
-
-## 3. Pick a way to connect
-
-| Way | When | The person sets, at their DNS |
+| Way | Pick it when | The person does |
 |---|---|---|
-| 1. CNAME | A subdomain like `shop.example.com` | A CNAME from the subdomain to the target's name, and the ownership TXT record |
-| 2. Bare domain | `example.com` itself, at their own DNS | An `ALIAS`, `ANAME` or "flattened CNAME" from `example.com` to the target's name, and the ownership TXT record. If their DNS offers none of those, `add_domain` may give A and AAAA records for an app or site; a cluster on its own balancer then needs way 3 |
-| 3. Our nameservers | They do not want to manage DNS, or their DNS cannot do way 2 | At the place they bought the domain, replace the nameservers with `ns1.remixcloud.com` and `ns2.remixcloud.com`. RemixCloud then runs the domain's DNS |
+| `nameservers` | They want us to take care of the DNS, or do not know what DNS is. A whole domain only, such as `example.com` | Sets the nameservers from the domain's page once, where they bought the domain |
+| `records` | They know their DNS and want to keep it, or connect only a name inside a domain | Adds a TXT record as proof, and one record for each address |
 
-**The ownership proof** for ways 1 and 2 is a TXT record named
-`_remixcloud-challenge.<domain>` with the value `add_domain` gives. It stays
-in place for good: RemixCloud checks it again every day, and a domain whose
-proof is gone for 7 days is dropped. For way 3, the nameservers are the
-proof.
+Suggest `nameservers` to people who are not technical and own the whole
+domain. With mail at the domain, say this before they decide: RemixCloud then
+runs every record of the domain, so the mail records have to come along, or
+mail stops arriving. The panel's form for a new domain finds the usual ones
+and copies them, which you cannot do. So for a domain with mail that goes to
+our nameservers, send them there: the domain list in the panel, "Add a
+domain". Then go on with `list_domains`.
 
-A wildcard such as `*.example.com` is proven by the record of `example.com`.
-A wildcard certificate needs way 3.
+**Do people open a site at the domain today?** Then connect it with `records`
+first, and change to our nameservers on its page in the panel once the site
+works here. It stays up all along that way. With new nameservers alone, some
+people cannot open it for up to two days, since others keep a copy of the old
+nameservers that long.
 
-## Way 3 and email
+## 3. Add the domain
 
-With RemixCloud's nameservers, every record of the domain lives at
-RemixCloud, not just the website's. Before the person switches, their mail
-records (MX, and TXT records such as SPF and DKIM) and any site verification
-records must be added in RemixCloud's domain page, or their email stops
-arriving. Say this before they switch, and give them the link the tool gives
-for the domain.
+Call `add_domain` (`remix domains add <host>`):
 
-## 4. Walk the person through it
+- `host`: the domain or the name inside it. A name under a domain that is
+  there already, such as `www.example.com`, becomes an address of it and
+  needs no new proof.
+- `target` and `to`: `app` for a static site or a container server, `server`
+  with its `port` for a virtual server, `cluster`, or `redirect` with the
+  address visitors go on to. They keep the path they asked for. Leave both
+  out for a domain that only needs DNS records, for example for mail.
+- `way`: from step 2. Without it, the domain connects with records.
 
-Most people have never edited DNS. Give one record at a time, in their words:
+People often want `www` too. Add it as a second call: a redirect from
+`www.example.com` to `example.com`.
 
-> In your domain's settings, find "DNS" or "DNS records" and add a record:
-> Type: CNAME. Name (or Host): `shop`. Value (or Points to, Target):
+## 4. Give one step at a time
+
+Each domain in an answer has `next`, the one thing to do now, and `link`, its
+page in the panel. Follow `next`. Use the names and values from the answer,
+and never invent a record or a nameserver.
+
+**With our nameservers**, wait until `nameservers` holds the names. That
+takes about a minute after the domain is added. A person who changes them
+earlier takes their domain offline. Then:
+
+> Sign in where you bought the domain and open its settings. Look for
+> "DNSSEC". If it is on, turn it off, and come back a day later for the rest.
+> Then find "Nameservers", and choose custom ones if it asks. Remove every
+> nameserver that is there and enter the ones from your domain's page. Save.
+
+Take the names from `nameservers` in the answer, or send the person to `link`,
+and never from memory: they can differ from domain to domain.
+
+DNSSEC is a seal that only fits the old nameservers, and others keep a copy of
+it for a day. Changed on the same day, the domain does not open for them.
+
+Until the domain is proven, its DNS here stays empty and `zone` reads `empty`.
+The change of the nameservers proves it, within a few minutes. If the domain
+gets mail, that gap is too long. Then the TXT record in `ownRecords` comes
+first, at the DNS the domain has now, and the nameservers change once
+`proof.state` reads `proven`.
+
+A domain that had our nameservers before it was added has a `zone` that reads
+`unproven`. Nobody can tell whose it is. `next` says how the person shows that
+it is theirs: with one record at another DNS.
+
+**With records**, `ownRecords` holds what to add. Give one record at a time:
+
+> In your domain's settings, find "DNS" or "DNS records" and add a record.
+> Type: CNAME. Name (or Host): `shop`. Value (or Target, Points to):
 > `edge.remixcloud.net`. Save it.
 
-- Many DNS pages want only the part before the domain in "Name" (`shop`, or
-  `@` for the bare domain, or `_remixcloud-challenge.shop` for the proof of
-  `shop.example.com`). Some want the whole name. If unsure, ask them to read
-  out what the page shows next to "Name".
-- If they send a screenshot, check names and values character by character.
-- A record they already have for the same name (an old A record or CNAME)
-  must be removed, or the new one will not work.
+- `name` is what most DNS pages want in their name field. Some want the whole
+  name, which is `host`. If unsure, ask what the page shows next to the field.
+- `ALIAS` is for the whole domain, where DNS allows no CNAME. Some companies
+  call it ANAME or "CNAME flattening". Records with `instead` true take its
+  place where there is none.
+- An old record for the same name (A, AAAA or CNAME) has to go, or visitors
+  still land at the old place.
+- A proxy in front of the name, such as the orange cloud at Cloudflare, has
+  to be off.
+- The TXT record at `_remixcloud-challenge` is the proof that the domain is
+  theirs. It stays for good. If it goes, the domain works for 7 more days.
 
-## 5. Wait for the proof
+If they send a screenshot, check names and values character by character.
 
-RemixCloud checks every 15 minutes, against two public DNS resolvers. DNS
-changes usually show within minutes, sometimes a few hours. Call
-`list_domains` to see whether the domain is proven. Tell the person they can
-close the chat; nothing on their side needs to stay open.
+## 5. Wait
 
-If it stays unproven after a few hours, compare the records they set with
-`list_domains` again, name by name. Typical mistakes: the domain typed twice
+We look every minute for the first hour, then less often. New records often
+show within the hour. New nameservers can take two days until everybody gets
+there. Tell the person they can close the chat, and call `list_domains` when
+they are back.
+
+If it still waits after a few hours, compare what they set with the answer,
+name by name. Typical mistakes: the domain twice in a name
 (`shop.example.com.example.com`), a missing TXT record, an old record still
-in place, or nameservers changed at the wrong company.
+there, one old nameserver left beside the new ones, or nameservers changed at the
+wrong company.
 
-## Removing a domain
+## DNS records and mail
 
-`remove_domain` (`remix domains remove <host> --confirm <host>`) drops the
-domain from RemixCloud. Ask the person to type the domain to confirm, and
-tell them to remove its records at their DNS afterwards. With way 3, they
-point the nameservers back to their DNS company first.
+A domain with our nameservers takes any other record, such as MX, TXT or
+CNAME. No tool changes them: the person does it at `link`, under "DNS
+records". Under "Mail" there, the page has the records of common mail
+companies ready to fill in. RemixCloud sends no mail and has no mailboxes.
+
+## Change or remove
+
+- **What an address opens, or how a domain connects:** the person changes it
+  at `link`, without a gap.
+- **Leave our nameservers:** the person chooses their DNS at `link`, and
+  `next` then says the order. They copy every record under "DNS records" to
+  the new DNS first, and change the nameservers last. Whatever is missing
+  there stops when the nameservers change, mail too.
+- **Remove:** `remove_domain` (`remix domains remove <host> --confirm <host>`)
+  takes a domain with its addresses, or one address. Tell the person what
+  stops, and ask them to type the name to confirm. With our nameservers its
+  mail stops too, so they change the nameservers at the company where they
+  bought the domain first.

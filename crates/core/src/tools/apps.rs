@@ -15,7 +15,11 @@ use crate::names::check_app;
 use crate::plan::{
     self, APPROVAL_LIFETIME, Approval, Change as Planned, Consent, PLAN_LIFETIME, Waiting,
 };
-use crate::price::{Estimate, estimate, estimate_app, part_of};
+use crate::portal::Answer;
+use crate::price::{
+    Estimate, check_shape, estimate, estimate_all, estimate_app, estimate_change, find_beside,
+    find_list, part_of, price_settings, shares_disks,
+};
 use crate::repo;
 
 pub async fn list_kinds(session: &Session, input: Value) -> Result<Value, Error> {
@@ -70,17 +74,19 @@ pub async fn list_apps(session: &Session, input: Value) -> Result<Value, Error> 
         Some(kind) => apps.list(&apps.find_kind(kind).await?).await?,
         None => apps.list_all().await?,
     };
-    let total: f64 = found
+    let prices = price_together(&apps, &found).await;
+    let total: f64 = prices.iter().map(|price| price.monthly_eur).sum();
+    let listed: Vec<Value> = found
         .iter()
-        .map(|app| estimate_app(&app.kind, &app.labels, &app.values).monthly_eur)
-        .sum();
-    let listed: Vec<Value> = found.iter().map(brief).collect();
+        .zip(&prices)
+        .map(|(app, price)| brief_at(app, price))
+        .collect();
     Ok(json!({
         "tenant": scope.tenant,
         "project": scope.project,
         "apps": listed,
         "estimated_eur_month": round(total),
-        "note": "Estimates at the unit rates for what each app declares. Buckets bill on what they hold. The bill comes from usage.",
+        "note": "Estimates by the price list for what each app declares, as if every server runs. Buckets bill on what they hold. The bill comes from usage.",
     }))
 }
 
@@ -94,7 +100,10 @@ pub async fn get_app(session: &Session, input: Value) -> Result<Value, Error> {
         .get(&kind, &args.name)
         .await?
         .ok_or_else(|| missing(&kind, &args.name))?;
-    let mut answer = brief(&app);
+    let prices = price_together(&apps, std::slice::from_ref(&app)).await;
+    let mut answer = prices
+        .first()
+        .map_or_else(|| brief(&app), |price| brief_at(&app, price));
     answer["values"] = app.values.clone();
     answer["conditions"] = serde_json::to_value(&app.conditions)?;
     answer["connect"] = connection(&kind, &app.name);
@@ -131,11 +140,10 @@ pub async fn plan_app(session: &Session, input: Value) -> Result<Value, Error> {
         .get("spec")
         .cloned()
         .unwrap_or_else(|| draft.values.clone());
-    let before = current
-        .as_ref()
-        .map(|app| estimate_app(&kind.kind, &app.labels, &app.values))
-        .unwrap_or_default();
-    let after = estimate_app(&kind.kind, &draft.labels, &after_values);
+    refuse_shape(&kind, &args.name, &after_values, current.as_ref())?;
+    let changed = draft.result(&after_values);
+    let beside = read_beside(&apps, current.as_ref(), &changed).await?;
+    let (before, after) = estimate_change(current.as_ref(), &changed, &beside);
     let mut answer = json!({
         "action": if current.is_some() { "change" } else { "create" },
         "kind": kind.kind,
@@ -158,28 +166,31 @@ pub async fn plan_app(session: &Session, input: Value) -> Result<Value, Error> {
         return Ok(answer);
     }
     let planned = draft.change(&session.person.subject, &scope.namespace);
-    if !raises_bill(current.is_none(), &before, &after) {
-        answer["plan_id"] = json!(session.plans.sign(&planned, plan::now()));
-        answer["expires_in_minutes"] = json!(PLAN_LIFETIME / 60);
-        answer["next"] = json!(
-            "This change doesn't raise the monthly price. Tell the person what it changes and the monthly price change, in plain words, and ask for a yes. Then call apply_app with the same kind, name and values and this plan_id."
-        );
-        return Ok(answer);
-    }
     let asked = Asked {
         scope: &scope,
         current: current.as_ref(),
         draft: &draft,
         after: &answer["values"],
         planned: &planned,
+        beside: &beside,
     };
     let approval = match ask_approval(session, &asked).await {
-        Ok(approval) => approval,
+        Ok(Answer::Kept(approval)) => approval,
+        Ok(Answer::NoRaise) => {
+            answer["plan_id"] = json!(session.plans.sign(&planned, plan::now()));
+            answer["expires_in_minutes"] = json!(PLAN_LIFETIME / 60);
+            answer["next"] = json!(
+                "This change doesn't raise the monthly price. Tell the person what it changes and the monthly price change, in plain words, and ask for a yes. Then call apply_app with the same kind, name and values and this plan_id."
+            );
+            return Ok(answer);
+        }
         Err(Error::NotAvailable { .. }) => {
             answer["approval"] = json!({ "needed": true, "available": false });
-            answer["next"] = json!(
+            answer["next"] = json!(if raises_bill(current.is_none(), &before, &after) {
                 "This change raises the monthly price, so an owner or an admin of the organization approves it in the panel, and approvals in the panel aren't open to this agent yet. Nothing was changed. Tell the person the monthly price change in plain words, and that they can make the change themselves in the dashboard."
-            );
+            } else {
+                "The panel says whether a change raises the monthly price, and it isn't open to this agent yet. Nothing was changed. Tell the person the monthly price change in plain words, and that they can make the change themselves in the dashboard."
+            });
             return Ok(answer);
         }
         Err(error) => return Err(error),
@@ -323,6 +334,7 @@ pub async fn write_app_file(session: &Session, input: Value) -> Result<Value, Er
             .cloned()
             .unwrap_or(values.clone());
     }
+    refuse_shape(&kind, &args.name, &checked_values, current.as_ref())?;
     if let Some(app) = &current
         && app.source() != Source::Repo
     {
@@ -336,11 +348,19 @@ pub async fn write_app_file(session: &Session, input: Value) -> Result<Value, Er
     let folder = args.folder.as_deref().unwrap_or(DEPLOY_FOLDER);
     let path = repo::file_path(folder, &kind.kind, &args.name);
     let text = repo::render(&kind.kind, &args.name, &values)?;
-    let before = current
-        .as_ref()
-        .map(|app| estimate_app(&kind.kind, &app.labels, &app.values))
-        .unwrap_or_default();
-    let after = estimate(&kind.kind, &checked_values);
+    let labels = current.as_ref().map(|app| app.labels.clone());
+    let changed = App {
+        kind: kind.kind.clone(),
+        name: args.name.clone(),
+        namespace: scope.namespace.clone(),
+        labels: labels.unwrap_or_default(),
+        resource_version: None,
+        values: checked_values,
+        conditions: Vec::new(),
+        version: None,
+    };
+    let beside = read_beside(&apps, current.as_ref(), &changed).await?;
+    let (before, after) = estimate_change(current.as_ref(), &changed, &beside);
     let written_to = match &session.place {
         Place::Local { root: Some(root) } => Some(
             repo::write(root, &path, &text, args.replace)?
@@ -380,7 +400,7 @@ fn raises_bill(creates: bool, before: &Estimate, after: &Estimate) -> bool {
     creates || after.raises(before)
 }
 
-/// A change that raises the bill, as the portal keeps it for its approval.
+/// A change as the portal is asked about it, and as it keeps one that raises the bill.
 struct Asked<'plan> {
     scope: &'plan Scope,
     current: Option<&'plan App>,
@@ -388,10 +408,18 @@ struct Asked<'plan> {
     /// The settings after the change, as the apps API filled them in.
     after: &'plan Value,
     planned: &'plan Planned<'plan>,
+    /// The servers and disks whose price the change may move.
+    beside: &'plan [App],
 }
 
-/// Asks the portal to keep the change for its approval. Answers its ID, its page and when it expires.
-async fn ask_approval(session: &Session, asked: &Asked<'_>) -> Result<Value, Error> {
+/// Asks the portal about the change. It says that the bill doesn't rise, or keeps the change for its approval
+/// and answers its ID, its page and when it expires.
+async fn ask_approval(session: &Session, asked: &Asked<'_>) -> Result<Answer, Error> {
+    let beside: Vec<Value> = asked
+        .beside
+        .iter()
+        .map(|app| json!({ "kind": app.kind, "name": app.name, "settings": price_settings(app) }))
+        .collect();
     let body = json!({
         "tenant": asked.scope.tenant,
         "project": asked.scope.project,
@@ -400,8 +428,28 @@ async fn ask_approval(session: &Session, asked: &Asked<'_>) -> Result<Value, Err
         "partOf": asked.draft.labels.get("app.kubernetes.io/name"),
         "before": asked.current.map(|app| &app.values),
         "after": asked.after,
+        "list": find_list(plan::now()).from,
+        "beside": beside,
     });
     session.portal.ask_change(&body).await
+}
+
+/// The servers and disks beside an app whose price a change of it may move, or none for an app of another kind.
+async fn read_beside(
+    apps: &AppsClient,
+    before: Option<&App>,
+    after: &App,
+) -> Result<Vec<App>, Error> {
+    if !shares_disks(after) {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for name in ["VMInstance", "VMDisk"] {
+        let kind = apps.find_kind(name).await?;
+        found.extend(apps.list(&kind).await?);
+    }
+    let changed: Vec<&App> = before.into_iter().chain([after]).collect();
+    Ok(find_beside(&changed, &found))
 }
 
 /// Refuses a direct change to a part of another app, such as a container server's disk:
@@ -414,6 +462,50 @@ fn refuse_part(kind: &Kind, app: &App) -> Result<(), Error> {
         ))),
         None => Ok(()),
     }
+}
+
+/// Refuses a size with more vCPU than its memory allows, before anyone is asked about its price.
+fn refuse_shape(
+    kind: &Kind,
+    name: &str,
+    after: &Value,
+    current: Option<&App>,
+) -> Result<(), Error> {
+    match check_shape(&kind.kind, after, current.map(|app| &app.values)) {
+        Some(shape) => Err(Error::Refused(format!(
+            "{} {name} would have {} vCPU with {} GB of memory. An app may have one vCPU for each GB of memory, and always one, so here at most {}. Choose less vCPU or more memory",
+            kind.kind,
+            round(shape.vcpu),
+            round(shape.memory_gb),
+            round(shape.most),
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The price of each of `found`, as they run together. Some GB of a disk come free with the memory of the
+/// server that has it, so the price of a disk needs the servers and the other disks beside it. Without
+/// them we count the whole disk, which is never too little.
+async fn price_together(apps: &AppsClient, found: &[App]) -> Vec<Estimate> {
+    let has = |kind: &str| found.iter().any(|app| app.kind == kind);
+    if !has("VMDisk") || has("VMInstance") {
+        return estimate_all(found);
+    }
+    let mut beside = found.to_vec();
+    for name in ["VMInstance", "VMDisk"] {
+        let Ok(kind) = apps.find_kind(name).await else {
+            continue;
+        };
+        let more = apps.list(&kind).await.unwrap_or_default();
+        beside.extend(more.into_iter().filter(|app| {
+            !found
+                .iter()
+                .any(|held| held.kind == app.kind && held.name == app.name)
+        }));
+    }
+    let mut prices = estimate_all(&beside);
+    prices.truncate(found.len());
+    prices
 }
 
 /// Checks with the portal that an owner or an admin approved exactly this change, and that the approval holds.
@@ -622,6 +714,20 @@ impl Draft {
         }
     }
 
+    /// The app as the change leaves it, with `values` as the apps API filled them in.
+    fn result(&self, values: &Value) -> App {
+        App {
+            kind: self.kind.clone(),
+            name: self.name.clone(),
+            namespace: self.namespace.clone(),
+            labels: self.labels.clone(),
+            resource_version: None,
+            values: values.clone(),
+            conditions: Vec::new(),
+            version: None,
+        }
+    }
+
     /// The object to send again over `app` as it is now, with its labels and resource version.
     fn rebuild(&self, app: &App) -> Value {
         build_object(
@@ -653,7 +759,11 @@ impl Draft {
 
 /// An app in a list: kind, name, state, path and estimate.
 fn brief(app: &App) -> Value {
-    let estimate = estimate_app(&app.kind, &app.labels, &app.values);
+    brief_at(app, &estimate_app(&app.kind, &app.labels, &app.values))
+}
+
+/// An app in a few fields, at a price somebody worked out already.
+fn brief_at(app: &App, estimate: &Estimate) -> Value {
     json!({
         "kind": app.kind,
         "name": app.name,
@@ -673,7 +783,7 @@ fn price_change(before: &Estimate, after: &Estimate) -> Value {
         "change_eur_month": round(after.monthly_eur - before.monthly_eur),
         "units_after": after.units,
         "how": after.note,
-        "note": "An estimate at the unit rates, excluding VAT. Your tenant's limits still apply.",
+        "note": "An estimate by the price list, excluding VAT. Your tenant's limits still apply.",
     });
     if before.scales() || after.scales() {
         price["largest_before_eur_month"] = json!(before.ceiling_eur);
@@ -693,7 +803,7 @@ fn connection(kind: &Kind, name: &str) -> Value {
             "host": format!("{release}-rw"),
             "read_only_host": format!("{release}-ro"),
             "port": 5432,
-            "note": "Connect as a user from this app's users setting. A person mints that user's password in the dashboard, on the app's Credentials tab, and sees it once, because only its hash is kept. Store it in a Secret of your own for your apps. A user that already had a password keeps it until someone mints a new one; a new user has no password until its first mint.",
+            "note": "Connect as a user from this app's users setting. A person mints that user's password in the dashboard, on the app's Credentials tab, and sees it once, because only its hash is kept. Store it in a Secret that your apps can read. A user that already had a password keeps it until someone mints a new one; a new user has no password until its first mint.",
         }),
         "Redis" => json!({
             "credentials_secret": format!("{release}-auth"),
@@ -768,7 +878,7 @@ fn about(kind: &str) -> &'static str {
             "A website from your own files, served with HTTPS at its own address and your domains."
         }
         "ContainerServer" => {
-            "Runs a public container image on a server of its own, at a web address and up to five TCP ports."
+            "A virtual server that runs one public container image, at a web address and up to five TCP ports."
         }
         _ => "",
     }

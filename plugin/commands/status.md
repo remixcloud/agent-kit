@@ -18,7 +18,8 @@ Focus: $ARGUMENTS (if empty, cover the whole tenant).
      database main", "the server web").
    - **Deploys:** the connected repo and branch, the last deployed commit, and
      any error. Say "not connected" if there is none.
-   - **Domains:** each domain and whether it is proven and working.
+   - **Domains:** each domain and whether it works. For one that does not, its
+     `next` in one line.
    - **This month so far:** the amount in euros, without VAT, and anything
      close to a limit.
 4. End with at most two suggested next steps, only if something needs

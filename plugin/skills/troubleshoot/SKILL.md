@@ -45,7 +45,8 @@ Call `deploy_status`:
   | `bad_app` | RemixCloud refuses a setting. Run `plan_app` with that file's settings to see why |
   | `app_refused` | This is not something a repo can deploy here, such as a plain Kubernetes Deployment. Take it out |
   | `decrypt_failed` | A value was encrypted with another key. The person encrypts it again with `encryptionKey` |
-  | `folder_empty`, `folder_missing`, `branch_missing` | The connected folder or branch is not what the repo has. Push it there, or an admin changes it in the panel |
+  | `folder_empty` | No app file is in the folder. RemixCloud deleted the apps whose files a push took out, and their data. Pushing the files again makes the apps anew, without that data |
+  | `folder_missing`, `branch_missing` | The connected folder or branch is not what the repo has. What ran keeps running. Push it there, or an admin changes it in the panel |
   | `no_access` | RemixCloud may not read the repo any more: the App on GitHub lost it, was suspended, or the repo has a new name. The person checks the App on GitHub, or connects the repo again |
   | `read_failed`, `apply_failed` | RemixCloud tries again by itself. If it stays for ten minutes, write to support |
   | `platform` | This is RemixCloud's to fix. Nothing to change in the repo |
@@ -82,8 +83,9 @@ whose file says `runStrategy: Halted` stays off until the file changes.
 
 ## A domain does not work
 
-See the `domains` skill. In short: `list_domains` shows whether it is proven
-and the records to set; compare them with what the person set, name by name.
+See the `domains` skill. In short: `list_domains` says in `next` what is
+missing. Compare the records or nameservers in the answer with what the person
+set, name by name. A domain whose proof is gone works for 7 more days.
 
 ## Rights
 

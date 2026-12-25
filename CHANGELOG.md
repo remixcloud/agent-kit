@@ -6,6 +6,25 @@ plugin brings. To update the CLI, download the file for your system from the
 `remix` where the old one is. To update the plugin, run
 `/plugin marketplace update remixcloud` in Claude Code.
 
+## 0.4.0
+
+This release has the new prices. You get processor and disk with the memory
+you choose.
+
+- **Update before you add or change an app.** With 0.3.0 and earlier you see
+  the old prices, and we refuse a new or bigger app, because the price you saw
+  is wrong.
+- You get half a vCPU and 5 GB of disk free with each GB of memory, up to
+  8 vCPU and 80 GB, for each server and each copy of a database. Every price
+  that `remix` and your agent show you counts that. The prices are at
+  https://remixcloud.com/pricing.
+- When you plan a change to a server or its disk, the price covers both,
+  because the disk's free GB come with the server's memory.
+- An app may have one vCPU for each GB of memory, and always one. If you ask
+  for more, `remix plan` tells you the most you can have.
+- When you empty the folder you deploy from, your agent tells you that the apps
+  in it are deleted, with their data.
+
 ## 0.3.0
 
 Projects. An organization keeps its apps apart in projects, such as staging

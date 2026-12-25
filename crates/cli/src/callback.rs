@@ -84,7 +84,7 @@ pub fn parse(line: &str) -> Option<Reply> {
 /// How a sign-in ended: with its code, or with the sign-in server's reason for refusing.
 type Verdict = Result<String, String>;
 
-/// Answers connections, each in a task of its own, until one ends the sign-in for `state`.
+/// Answers each connection in a new task, until one ends the sign-in for `state`.
 /// A connection that sends nothing, or anything else, never holds up the real callback.
 async fn receive(listener: &TcpListener, state: &str) -> anyhow::Result<String> {
     let (sender, mut verdicts) = channel::<Verdict>(1);

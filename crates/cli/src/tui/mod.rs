@@ -119,7 +119,7 @@ async fn drive(
     }
 }
 
-/// Reads terminal events on a thread of their own.
+/// Reads terminal events on a separate thread.
 fn read_keys() -> UnboundedReceiver<Event> {
     let (sender, receiver) = unbounded_channel();
     std::thread::spawn(move || {

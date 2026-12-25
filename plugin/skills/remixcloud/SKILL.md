@@ -9,7 +9,7 @@ RemixCloud is managed hosting, hosted in the EU. Each customer has a
 **tenant**: their own space, with a **quota** that limits how much it can
 hold. In the tenant they run **apps**: servers (virtual machines with disks),
 databases (Postgres, MariaDB), Redis, messaging (NATS), buckets for files,
-clusters of their own, and more. Each tenant has a free address under
+Kubernetes clusters, and more. Each tenant has a free address under
 `remixcloud.net`, and can attach its own domains.
 
 The person you work for may know nothing about servers. They ask you, and you
@@ -96,9 +96,9 @@ holds: tell the person when they want a larger one.
 | `power_server` | `remix server start\|stop\|restart <name>` | Start, stop or restart a server |
 | `deploy_status` | `remix deploys` | See a project's connected repo, branch, folder, last deployed commit and encryption key |
 | `connect_repo` | `remix connect` | Get the link where the person connects GitHub to a project in their browser |
-| `list_domains` | `remix domains` | List domains, where they point, the records to set and whether they are proven |
-| `add_domain` | `remix domains add <host>` | Add a domain and get the records to set |
-| `remove_domain` | `remix domains remove <host> --confirm <host>` | Remove a domain |
+| `list_domains` | `remix domains` | List domains, what they open, whether they are proven, and what to do next |
+| `add_domain` | `remix domains add <host>` | Add a domain, or an address under one, and get what the person sets |
+| `remove_domain` | `remix domains remove <host> --confirm <host>` | Remove a domain, or one address under it |
 | `list_people` | `remix people` | List the organization's people and their roles |
 | `usage` | `remix usage` | See the month so far, per app, against the limits |
 | `list_invoices` | `remix invoices` | See invoices and the next charge |

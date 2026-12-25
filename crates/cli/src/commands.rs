@@ -19,7 +19,7 @@ use crate::target::AppName;
 use crate::tui;
 
 /// The tools that work inside one project and take `project` in their input.
-const PROJECT_TOOLS: [&str; 11] = [
+const PROJECT_TOOLS: [&str; 13] = [
     "list_kinds",
     "describe_kind",
     "list_apps",
@@ -31,6 +31,8 @@ const PROJECT_TOOLS: [&str; 11] = [
     "power_server",
     "deploy_status",
     "connect_repo",
+    "add_domain",
+    "remove_domain",
 ];
 
 /// One tool call: the tool's name and its input.
@@ -313,11 +315,20 @@ pub fn build_request(command: &Command) -> anyhow::Result<Request> {
                     host,
                     target,
                     to,
+                    port,
+                    temporary,
                     way,
                 }),
         } => make(
             "add_domain",
-            json!({ "host": host, "target": target.word(), "to": to, "way": way.map(|way| way.word()) }),
+            json!({
+                "host": host,
+                "target": target.map(|target| target.word()),
+                "to": to,
+                "port": port,
+                "permanent": temporary.then_some(false),
+                "way": way.map(|way| way.word()),
+            }),
         ),
         Command::Domains {
             action: Some(DomainAction::Remove { host, confirm }),
@@ -462,8 +473,34 @@ mod tests {
         .unwrap();
         assert_eq!(
             domain.input,
-            json!({"host": "example.com", "target": "redirect", "to": "https://x.example", "way": "nameservers"})
+            json!({"host": "example.com", "target": "redirect", "to": "https://x.example", "port": null, "permanent": null, "way": "nameservers"})
         );
+        let server = build_request(&parse(&[
+            "domains",
+            "add",
+            "example.com",
+            "--target",
+            "server",
+            "--to",
+            "game",
+            "--port",
+            "4175",
+        ]))
+        .unwrap();
+        assert_eq!(server.input["target"], "server");
+        assert_eq!(server.input["port"], 4175);
+        let bare = build_request(&parse(&[
+            "domains",
+            "add",
+            "example.com",
+            "--way",
+            "records",
+        ]))
+        .unwrap()
+        .place_in(Some("staging"));
+        assert_eq!(bare.input["target"], json!(null));
+        assert_eq!(bare.input["way"], "records");
+        assert_eq!(bare.input["project"], "staging");
     }
 
     #[test]

@@ -185,11 +185,13 @@ pub struct PowerServer {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
-    /// An app or site served at the edge.
+    /// A static site or a container server.
     App,
-    /// Your own Kubernetes cluster on its own load balancer.
+    /// A virtual server, at one of its ports.
+    Server,
+    /// The person's Kubernetes cluster.
     Cluster,
-    /// A permanent redirect to another address.
+    /// Another address, with the path and the query kept.
     Redirect,
 }
 
@@ -197,31 +199,51 @@ pub enum Target {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Way {
-    /// A CNAME for a subdomain, or ALIAS or flattening for the bare domain, plus a TXT proof.
-    Record,
-    /// Our nameservers run the whole zone. Simplest for people who do not manage DNS.
+    /// Records at the person's DNS: a TXT record as proof, and one record for each address.
+    #[serde(alias = "record")]
+    Records,
+    /// RemixCloud runs the DNS of the whole domain. Simplest for people who do not manage DNS.
     Nameservers,
+}
+
+/// The two kinds of app a domain can point at.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+pub enum SiteKind {
+    StaticSite,
+    ContainerServer,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AddDomain {
-    /// The domain, such as `shop.example.com` or `example.com`.
+    /// The domain, such as `shop.example.com` or `example.com`. A name under a domain that is there already becomes an address of it.
     pub host: String,
-    /// What it points at.
-    pub target: Target,
-    /// The app or cluster name it serves, or the address a redirect goes to.
-    pub to: String,
-    /// How the person connects it. Leave it out to let the panel suggest one.
+    /// What it points at. Leave it out, and `to` too, for a domain that has only DNS records.
+    pub target: Option<Target>,
+    /// The name of the app, server or cluster, or the address a redirect goes to.
+    pub to: Option<String>,
+    /// The port a server answers on. Only for the target `server`, which needs it.
+    pub port: Option<u16>,
+    /// The kind of app, when a static site and a container server have the same name.
+    pub kind: Option<SiteKind>,
+    /// False for a redirect that may change later. Browsers remember a permanent one, the default.
+    pub permanent: Option<bool>,
+    /// How the person connects a new domain. `records` when left out. `nameservers` takes a whole domain only, such as `example.com`.
     pub way: Option<Way>,
+    /// The project's name from `list_projects`. Leave it out for the organization's first project.
+    pub project: Option<String>,
+    /// The organization's ID from `whoami`. Leave it out when the person has one.
     pub organization: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RemoveDomain {
-    /// The domain.
+    /// The domain, or one address under it, such as `www.example.com`.
     pub host: String,
-    /// The domain again, exactly, to confirm.
+    /// The same again, exactly, to confirm.
     pub confirm_host: String,
+    /// The project's name, when two projects have this domain.
+    pub project: Option<String>,
+    /// The organization's ID from `whoami`. Leave it out when the person has one.
     pub organization: Option<String>,
 }
 
@@ -359,28 +381,28 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "connect_repo",
             "Connect a repo",
-            "The panel link where the person connects their GitHub repo to a project. It needs their browser, so give them the link and explain they pick the repo, the branch and the folder. Several projects can deploy from one repo, each from a folder of its own.",
+            "The panel link where the person connects their GitHub repo to a project. It needs their browser, so give them the link and explain they pick the repo, the branch and the folder. Several projects can deploy from one repo, each from a different folder.",
             schema::<InProject>(),
             READ,
         ),
         spec(
             "list_domains",
             "List domains",
-            "The organization's domains: what each points at, the DNS records to set, and whether it is proven and serving.",
+            "The organization's domains: how each connects, whether it is proven, the DNS records or nameservers to set, and what its addresses point at. `next` says what to do now, and `link` is the domain's page in the panel, where the person manages its DNS records and mail.",
             schema::<InOrganization>(),
             READ,
         ),
         spec(
             "add_domain",
             "Add a domain",
-            "Asks for a domain for an app, a cluster or a redirect, and answers the DNS records the person sets at their DNS provider. Read the records out plainly, and suggest nameservers to people who do not manage DNS.",
+            "Adds a domain, or an address under one, for an app, a server, a cluster or a redirect, and answers what the person sets where they bought the domain or at their DNS. Follow `next`, give one step at a time in plain words, and suggest nameservers to people who do not manage DNS. Ask first whether the domain has mail.",
             schema::<AddDomain>(),
             WRITE,
         ),
         spec(
             "remove_domain",
             "Remove a domain",
-            "Drops a domain so it stops serving. Ask the person first and repeat the domain exactly in confirm_host.",
+            "Removes a domain with its addresses and DNS records, or one address under it, so it stops serving. With RemixCloud's nameservers its mail stops too, so the person changes the nameservers first. Ask them, and repeat the domain exactly in confirm_host.",
             schema::<RemoveDomain>(),
             DESTROY,
         ),

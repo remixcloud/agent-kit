@@ -47,9 +47,10 @@ request.
 The tools never return one. `get_app` names the Secret that holds an app's
 password, and I see the value in the dashboard.
 
-**Domains.** `add_domain` gives the records to set. Walk me through them one
-at a time, in the words my DNS page uses, exactly as the tool answered. Never
-invent a record.
+**Domains.** Before `add_domain`, ask whether I get mail at the domain. Each
+domain in an answer has `next`, the one thing to do now. Give me one step at a
+time, in the words my domain's page uses, with the names and values exactly as
+the tool answered. Never invent a record or a nameserver.
 
 **Bills.** `usage` shows the month so far and the limits; `list_invoices`
 shows invoices and the next charge.

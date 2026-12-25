@@ -71,9 +71,9 @@ It ends the sign-in, so it stops working everywhere, and forgets it here.
 | `remix server start\|stop\|restart <name>` | Starts, stops or restarts a server |
 | `remix deploys` | Your connected repo, branch and folder, the last deployed commit and your encryption key. Each project has its own: `--project <name>` picks one |
 | `remix connect` | The link where you connect GitHub in your browser, for your first project or the one `--project <name>` picks |
-| `remix domains` | Your domains, where they point, the records to set and whether they are proven |
-| `remix domains add <host> --target app\|cluster\|redirect --to <name>` | Adds a domain and gives the records to set. `--way record` or `--way nameservers` picks how you connect it |
-| `remix domains remove <host> --confirm <host>` | Removes a domain. `--confirm` repeats the domain |
+| `remix domains` | Your domains, what they open, whether they are proven, and what to do next |
+| `remix domains add <host> --target app\|server\|cluster\|redirect --to <name>` | Adds a domain, or an address under one, and says what to set. A server needs `--port`. `--way records` or `--way nameservers` picks how you connect it, and `--temporary` is for a redirect that may change. Without `--target` and `--to`, the domain has only DNS records |
+| `remix domains remove <host> --confirm <host>` | Removes a domain, or one address under it. `--confirm` repeats the name |
 | `remix people` | The people in your organization and their roles |
 | `remix usage` | The month so far, per app, against your limits |
 | `remix invoices` | Your invoices and the next charge |

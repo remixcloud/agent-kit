@@ -19,6 +19,7 @@ use jsonwebtoken::dangerous::insecure_decode_claims;
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use parking_lot::Mutex;
+use remix_core::price::estimate;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -420,6 +421,13 @@ async fn describe_portal() -> Json<Value> {
     }))
 }
 
+/// Whether a change raises the bill, as the portal works it out. A new app always does.
+fn raises_bill(body: &Value) -> bool {
+    let kind = body["kind"].as_str().unwrap_or_default();
+    body["before"].is_null()
+        || estimate(kind, &body["after"]).raises(&estimate(kind, &body["before"]))
+}
+
 async fn ask_change(
     State(apps): State<Apps>,
     headers: HeaderMap,
@@ -430,6 +438,11 @@ async fn ask_change(
     }
     if body.get("plan").is_some() {
         let refusal = json!({ "error": "invalid_request", "field": "plan" });
+        return (StatusCode::BAD_REQUEST, Json(refusal)).into_response();
+    }
+    if !raises_bill(&body) {
+        let refusal =
+            json!({ "error": "invalid_request", "field": "after", "rule": "price_not_raised" });
         return (StatusCode::BAD_REQUEST, Json(refusal)).into_response();
     }
     let mut changes = apps.changes.lock();

@@ -234,7 +234,7 @@ fn holds_audience(claims: &Value, audience: &str) -> bool {
     }
 }
 
-/// Reads the keys in a task of its own, so a caller that goes away never stops the read.
+/// Reads the keys in a separate task, so a caller that goes away never stops the read.
 fn start_read(realm: Arc<Realm>, keys: Arc<RwLock<Keys>>) -> Read {
     let task = tokio::spawn(async move {
         let outcome = tokio::spawn(read_keys(realm))

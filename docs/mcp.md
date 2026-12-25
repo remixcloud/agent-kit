@@ -101,9 +101,9 @@ You can take the access back at any time. See [security](security.md).
 | `power_server` | Starts, stops or restarts a server | Changes things |
 | `deploy_status` | A project's connected repo, branch and folder, its last deployed commit and its encryption key | Read only |
 | `connect_repo` | The link where you connect GitHub to a project in your browser | Read only |
-| `list_domains` | Your domains, where they point, the records to set and whether they are proven | Read only |
-| `add_domain` | Adds a domain and gives the records to set | Changes things |
-| `remove_domain` | Removes a domain. You type the domain to confirm | Destructive |
+| `list_domains` | Your domains, what they open, whether they are proven, and what to do next | Read only |
+| `add_domain` | Adds a domain, or an address under one, and says what to set | Changes things |
+| `remove_domain` | Removes a domain, or one address under it. You type the name to confirm | Destructive |
 | `list_people` | The people in your organization and their roles | Read only |
 | `usage` | The month so far, per app, against your limits | Read only |
 | `list_invoices` | Your invoices and the next charge | Read only |

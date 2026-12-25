@@ -38,7 +38,7 @@ also call one by name:
 | `/remixcloud:add-app` | Choosing a kind and a size, showing the price first, worked examples for a database, a server with its disk and a bucket |
 | `/remixcloud:deploy-from-git` | Connecting your repo, the deploy folder, pull requests, checking a deploy, restarts and updates |
 | `/remixcloud:secrets` | Encrypting secret values with your encryption key before they reach the repo |
-| `/remixcloud:domains` | Attaching your own domain and the records to set |
+| `/remixcloud:domains` | Connecting your domain, with our nameservers or your DNS, and your mail |
 | `/remixcloud:troubleshoot` | Finding out why something does not work, and when to write to support |
 
 **Commands** for common jobs:
@@ -48,7 +48,7 @@ also call one by name:
 | `/remixcloud:status [app]` | A short summary of your apps, deploys, domains and the month so far |
 | `/remixcloud:add <what you need>` | Adds an app from a plain description, with the price first |
 | `/remixcloud:deploy [change]` | Checks that this repo deploys to RemixCloud and takes a change to a pull request |
-| `/remixcloud:domain <domain>` | Attaches a domain and walks you through its records |
+| `/remixcloud:domain <domain>` | Connects a domain and walks you through it, one step at a time |
 | `/remixcloud:bill [question]` | Explains your usage and invoices in plain words |
 
 ## With the CLI

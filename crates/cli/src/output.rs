@@ -506,7 +506,7 @@ pub fn render_plan(value: &Value, palette: Palette, hint: bool) -> String {
     let approval = &value["approval"];
     if approval["needed"] == true && value["plan_id"].is_null() {
         out.push_str(
-            "This change raises the monthly price, so an owner or an admin approves it in the panel, and approvals there aren't open to the CLI yet. Make the change in the dashboard instead.",
+            "An owner or an admin approves a change that raises the monthly price in the panel, and approvals there aren't open to the CLI yet. Make the change in the dashboard instead.",
         );
         return out;
     }
@@ -660,7 +660,7 @@ fn read_items(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-/// A value as YAML, for answers without a layout of their own.
+/// A value as YAML, for answers that have no layout here.
 pub fn format_yaml(value: &Value) -> String {
     serde_norway::to_string(value).unwrap_or_else(|_| value.to_string())
 }

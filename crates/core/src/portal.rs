@@ -26,6 +26,15 @@ pub struct PortalClient {
     routes: OnceCell<HashSet<String>>,
 }
 
+/// What the portal says of a planned change.
+#[derive(Debug)]
+pub enum Answer {
+    /// It raises the bill, and waits for its approval on the page this names.
+    Kept(Value),
+    /// It doesn't raise the bill, so a yes in the chat is enough.
+    NoRaise,
+}
+
 /// Routes the portal opened to tokens first, live whether or not the OpenAPI document is.
 const LIVE: [&str; 3] = ["GET tokens/current", "GET orgs", "GET orgs/{}/people"];
 
@@ -128,14 +137,43 @@ impl PortalClient {
             .await
     }
 
-    /// Drops a domain.
-    pub async fn remove_domain(&self, organization: &str, host: &str) -> Result<Value, Error> {
+    /// One domain, as the list has it.
+    pub async fn domain(
+        &self,
+        organization: &str,
+        host: &str,
+        project: Option<&str>,
+    ) -> Result<Value, Error> {
         check_organization(organization)?;
         check_host(host)?;
         let panel = format!("orgs/{organization}/domains");
         let path = ["orgs", organization, "domains", host];
-        self.send(Method::DELETE, &path, None, "removing domains", &panel)
+        let query: Vec<(&str, &str)> = project.map(|name| ("project", name)).into_iter().collect();
+        self.send_with(Method::GET, &path, &query, None, "domains", &panel)
             .await
+    }
+
+    /// Drops a domain, or one address under it. `project` names one of two projects that have it.
+    pub async fn remove_domain(
+        &self,
+        organization: &str,
+        host: &str,
+        project: Option<&str>,
+    ) -> Result<Value, Error> {
+        check_organization(organization)?;
+        check_host(host)?;
+        let panel = format!("orgs/{organization}/domains");
+        let path = ["orgs", organization, "domains", host];
+        let query: Vec<(&str, &str)> = project.map(|name| ("project", name)).into_iter().collect();
+        self.send_with(
+            Method::DELETE,
+            &path,
+            &query,
+            None,
+            "removing domains",
+            &panel,
+        )
+        .await
     }
 
     /// The month so far, per app, against the limits.
@@ -154,12 +192,16 @@ impl PortalClient {
             .await
     }
 
-    /// Keeps a planned change that raises the bill until an owner or an admin approves it,
-    /// and answers with its ID and the portal page where they do.
-    pub async fn ask_change(&self, body: &Value) -> Result<Value, Error> {
+    /// Asks about a planned change. One that raises the bill is kept until an owner or an admin approves it,
+    /// on the page the answer names. The portal goes by its own price list, so it alone says which do.
+    pub async fn ask_change(&self, body: &Value) -> Result<Answer, Error> {
         let path = ["changes"];
-        self.send(Method::POST, &path, Some(body), "approving changes", "")
-            .await
+        let answer = self.send(Method::POST, &path, Some(body), "approving changes", "");
+        match answer.await {
+            Ok(kept) => Ok(Answer::Kept(kept)),
+            Err(error) if error.breaks("price_not_raised") => Ok(Answer::NoRaise),
+            Err(error) => Err(error),
+        }
     }
 
     /// Where a planned change stands: waiting, approved, declined, expired or used.
@@ -181,12 +223,26 @@ impl PortalClient {
         self.send(Method::GET, segments, None, what, panel).await
     }
 
-    /// Sends a request to checked path segments. A route the API does not serve yet,
-    /// or no token at all, answers `NotAvailable`.
+    /// Sends a request to checked path segments.
     async fn send(
         &self,
         method: Method,
         segments: &[&str],
+        body: Option<&Value>,
+        what: &str,
+        panel: &str,
+    ) -> Result<Value, Error> {
+        self.send_with(method, segments, &[], body, what, panel)
+            .await
+    }
+
+    /// The same with query parameters. A route the API does not serve yet, or no
+    /// token at all, answers `NotAvailable`.
+    async fn send_with(
+        &self,
+        method: Method,
+        segments: &[&str],
+        query: &[(&str, &str)],
         body: Option<&Value>,
         what: &str,
         panel: &str,
@@ -204,6 +260,7 @@ impl PortalClient {
         let mut request = self
             .http
             .request(method, address(&self.base, segments)?)
+            .query(query)
             .bearer_auth(token)
             .header("Accept", "application/json");
         if let Some(body) = body {
@@ -289,17 +346,68 @@ async fn checked(response: Response) -> Result<Value, Error> {
         "insufficient_scope" => "the portal token lacks the `resources` scope for this".to_string(),
         "rate_limited" => "too many requests; wait a minute".to_string(),
         "above_room" => describe_left(&body["left"]),
+        "invalid_request" => describe_invalid(&body),
         other => explain(other).map_or_else(|| other.replace('_', " "), str::to_string),
     };
     Err(Error::Api {
         service: "the portal API",
         status: status.as_u16(),
         reason,
+        rule: body["rule"].as_str().map(str::to_string),
         message,
     })
 }
 
-/// What a refusal of a project means, in words an agent can pass on, or nothing for other codes.
+/// Which field the API refused and why. The rule is a code such as `whole_domain_only`.
+fn describe_invalid(body: &Value) -> String {
+    let field = body["field"].as_str().unwrap_or("the request");
+    let rule = body["rule"].as_str().unwrap_or("not valid");
+    let words = explain_rule(rule).map_or_else(|| rule.replace('_', " "), str::to_string);
+    format!("`{field}` was refused: {words}")
+}
+
+/// What a rule about a domain or an app's size means, or nothing for other rules.
+pub(crate) fn explain_rule(rule: &str) -> Option<&'static str> {
+    Some(match rule {
+        "required" => "it is needed here, so pass it too",
+        "not_a_host" => "write a domain, such as example.com",
+        "reserved" => "that is a name of RemixCloud's; use a domain of the person's",
+        "public_suffix" => {
+            "that is an ending many people share, such as co.uk; use the domain the person bought"
+        }
+        "whole_domain_only" => {
+            "our nameservers take a whole domain, such as example.com; connect a name inside one with records"
+        }
+        "wildcard_too_deep" => {
+            "a star works only right in front of a domain, such as *.example.com"
+        }
+        "wildcard_needs_a_cluster" => "a star can point only at a cluster; use one name instead",
+        "ambiguous" => "a static site and a container server have this name; pass `kind` too",
+        "one_name_only" => {
+            "under a project's free address only one word without a dot works, such as shop"
+        }
+        "has_its_own_name" => {
+            "a cluster has a name of its project's free address already; choose an app or a server"
+        }
+        "ends_in_domain" => "the name repeats the domain at its end; write it once",
+        "other_target" => "that kind doesn't fit the target; `kind` is only for an app",
+        "not_an_app" => "a redirect goes to an address, so it takes no `kind`",
+        "too_long" => "the name is too long for DNS; use a shorter one",
+        "same_host" => "a redirect can't go to its own address",
+        "loop" => "that address already redirects here, so visitors would go in circles",
+        "not_a_server" => "only a server takes a port",
+        "not_a_redirect" => "only a redirect is permanent or not",
+        "prices_changed_update_remix" => {
+            "our prices changed, and this version of the agent kit quotes the old ones; tell the person to update `remix`, then plan the change again"
+        }
+        "too_much_vcpu" => {
+            "an app may have one vCPU for each GB of its memory, and always one; choose less vCPU or more memory"
+        }
+        _ => return None,
+    })
+}
+
+/// What a refusal means, in words an agent can pass on, or nothing for other codes.
 pub fn explain(reason: &str) -> Option<&'static str> {
     Some(match reason {
         "no_tenant" => {
@@ -322,6 +430,39 @@ pub fn explain(reason: &str) -> Option<&'static str> {
             "the organization is suspended; someone who manages billing pays the open invoice in the panel"
         }
         "organization_closed" => "the organization is closed",
+        "organization_inactive" => {
+            "the organization is suspended or closed, so nothing can change; an owner finds the reason on the billing page"
+        }
+        "already_added" => {
+            "it is there already; list_domains shows it, and the person changes what it points at in the panel"
+        }
+        "zone_taken" => {
+            "another account has this domain, or asked RemixCloud to run its DNS; add it with the way `records`, whose TXT record shows that it is the person's"
+        }
+        "zone_in_project" => {
+            "another project of the organization has this domain; list_domains shows which. To move it, remove it there first and then add it here; it stops until then, so ask the person"
+        }
+        "zone_kept" => {
+            "another account had this domain before, and it still uses RemixCloud's nameservers, so the name is kept for that account; its new owner sets other nameservers where they bought it and adds it a week later, or at once with the way `records`, or writes to hello@remixcloud.com"
+        }
+        "too_many_waiting" => {
+            "too many of the organization's domains wait for their proof; finish or remove one first"
+        }
+        "too_many_addresses" => {
+            "the domain has as many addresses as one can have; remove one first"
+        }
+        "target_unknown" => {
+            "nothing in this project has that name; list_apps names them, and a new one can be used after about a minute"
+        }
+        "name_reserved" => {
+            "an app, a project or a cluster of the organization uses that name; choose another"
+        }
+        "record_in_way" => {
+            "the domain has a DNS record with that name already; the person removes it on the domain's page in the panel first"
+        }
+        "caa_blocks" => {
+            "the domain's CAA records don't let us secure it; the person adds one on its page in the panel, with the tag issue and the value letsencrypt.org"
+        }
         _ => return None,
     })
 }

@@ -87,8 +87,8 @@ spec:
 Notes:
 
 - Ask the person for their SSH public key (the line from their `.pub` file).
-  If they have none, help them make one on their own machine with
-  `ssh-keygen -t ed25519`. The private key never leaves their machine.
+  If they have none, help them make one on their computer with
+  `ssh-keygen -t ed25519`. The private key never leaves that computer.
 - Once Ready, `get_app` gives the server's public address. They log in with
   `ssh ubuntu@<address>`.
 - A disk's `source` is fixed when the disk is made. A new disk starts as a

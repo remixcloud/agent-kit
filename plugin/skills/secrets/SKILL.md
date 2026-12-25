@@ -1,6 +1,6 @@
 ---
 name: secrets
-description: Keep secret values out of plain text in a RemixCloud deploy repo. Covers the tenant's encryption key, a .sops.yaml rule for the deploy folder, having the person encrypt with sops on their own machine, and checking a file before it is committed. Use before committing any app file that holds a password, token, private key or a cloud-init with credentials, and whenever the person asks how to store a secret for RemixCloud.
+description: Keep secret values out of plain text in a RemixCloud deploy repo. Covers the tenant's encryption key, a .sops.yaml rule for the deploy folder, having the person encrypt with sops on their computer, and checking a file before it is committed. Use before committing any app file that holds a password, token, private key or a cloud-init with credentials, and whenever the person asks how to store a secret for RemixCloud.
 ---
 
 # Secrets in the repo
@@ -19,7 +19,7 @@ committed. RemixCloud's deploy decrypts it when it applies the file.
 
 Never print, read, ask for, paste or log a secret value, and never put one in
 a commit message, a pull request or the chat. You write the file with a
-placeholder, and the person puts the real value in on their own machine.
+placeholder, and the person puts in the real value on their computer.
 
 ## The encryption key
 
@@ -68,7 +68,7 @@ Do not commit yet. Tell the person which file and which placeholder.
 
 ## 3. The person fills it in and encrypts
 
-Ask the person to do this on their own machine, from the root of the repo:
+Ask the person to do this on their computer, from the root of the repo:
 
 1. Install sops once if they do not have it (on a Mac with Homebrew:
    `brew install sops`; otherwise from the sops releases on GitHub).

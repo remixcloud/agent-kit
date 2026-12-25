@@ -34,6 +34,8 @@ pub enum Error {
         service: &'static str,
         status: u16,
         reason: String,
+        /// The rule a refused field broke, when the API names one.
+        rule: Option<String>,
         message: String,
     },
 
@@ -56,6 +58,11 @@ impl Error {
     /// True when the API answered that the thing does not exist.
     pub fn is_missing(&self) -> bool {
         matches!(self, Error::Api { status: 404, .. })
+    }
+
+    /// True when the API refused a field that broke `rule`.
+    pub fn breaks(&self, rule: &str) -> bool {
+        matches!(self, Error::Api { rule: Some(broken), .. } if broken == rule)
     }
 
     /// True when the API refused a write that another write raced, or a name already taken.

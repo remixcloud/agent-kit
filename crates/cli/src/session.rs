@@ -141,7 +141,7 @@ impl Source {
         Ok(session)
     }
 
-    /// A session of its own, for a caller that keeps it, such as one MCP request.
+    /// A new session, for a caller that keeps it, such as one MCP request.
     pub async fn make_session(&self) -> Result<Session, Error> {
         let mut state = self.state.lock().await;
         self.build(&mut state.credential).await

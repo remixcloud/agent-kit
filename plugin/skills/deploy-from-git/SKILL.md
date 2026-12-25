@@ -11,10 +11,10 @@ about a minute after each push. Merge, and the change is live.
 
 ## 1. Check the connection
 
-Call `deploy_status` (`remix deploys`). Each project has a connection of its
-own, so pass `project` (`--project <name>`) for any but the first, here and
-in every step below. Its `connection` holds the repo, the branch and the
-folder (`deploy` unless they chose another), and `deploy`:
+Call `deploy_status` (`remix deploys`). Each project has its own connection,
+so pass `project` (`--project <name>`) for any but the first, here and in
+every step below. Its `connection` holds the repo, the branch and the folder
+(`deploy` unless they chose another), and `deploy`:
 
 - `state`: `deployed` when the last push runs, `starting` before the first
   deploy, `failed` when the last push does not deploy, `paused` or `waiting`,
@@ -129,9 +129,9 @@ If the deploy reports an error, or an app stays not Ready, use the
 - **A server's operating system** is the person's to update, from inside the
   server. A disk's starting image (`source`) is fixed once the disk exists;
   a newer image means a new disk.
-- **Their own container images**, running on their servers or in a cluster
-  of their own, are updated where they deploy them, for example a new image
-  tag in that cluster's files.
+- **Their own container images**, running on their servers or in their
+  cluster, are updated where they deploy them, for example a new image tag in
+  the cluster's files.
 
 ## Moving an app to the repo
 

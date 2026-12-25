@@ -7,9 +7,9 @@ You stay in charge. These are the rules every part of the agent kit follows.
 When you connect an agent, it signs in as you. It gets exactly your rights in
 the dashboard: the organizations you belong to, and your role in each. If you
 can only view a project, so can your agent, and it can't see a project that
-you can't. The RemixCloud MCP server holds no key of its own; it acts only
-with your sign-in. Between calls it keeps
-nothing about you but short-lived sign-in tokens in memory.
+you can't. The RemixCloud MCP server itself holds no key; it acts only with
+your sign-in. Between calls it keeps nothing about you but short-lived sign-in
+tokens in memory.
 
 ## You approve every agent
 
@@ -32,7 +32,7 @@ no code. Through the RemixCloud MCP server, the agent can apply the change only
 after that approval, only exactly as planned, only once, and only within the
 hour.
 
-With the CLI or `remix mcp` on your own computer, you get the same link and
+With the CLI or `remix mcp` on your computer, you get the same link and
 approve the same way. There, though, the checks happen on your computer with
 your own sign-in, and an agent that can run commands there holds that sign-in
 too, so it could change your apps without them. We can hold an agent to the
@@ -57,7 +57,7 @@ removed file in a pull request that you merge.
 
 The tools never return a password, token or key. An app's passwords stay in
 the dashboard, and in Secrets that your other apps read by name. Values that
-must be in your repo are encrypted on your own machine with your encryption
+must be in your repo are encrypted on your computer with your encryption
 key, which only locks: neither the agent nor anyone reading the repo can
 read them back.
 

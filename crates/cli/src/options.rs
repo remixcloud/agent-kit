@@ -231,20 +231,26 @@ pub enum DomainAction {
     Add {
         /// The domain, such as shop.example.com.
         host: String,
-        /// What it points at.
-        #[arg(long, value_enum)]
-        target: DomainTarget,
-        /// The app or cluster it serves, or the address a redirect goes to.
-        #[arg(long, value_name = "NAME")]
-        to: String,
-        /// How you connect it. Leave it out to let the panel suggest one.
+        /// What it points at. Leave it out for a domain that has only DNS records.
+        #[arg(long, value_enum, requires = "to")]
+        target: Option<DomainTarget>,
+        /// The app, server or cluster it opens, or the address a redirect goes to.
+        #[arg(long, value_name = "NAME", requires = "target")]
+        to: Option<String>,
+        /// The port a server answers on.
+        #[arg(long, requires = "target")]
+        port: Option<u16>,
+        /// For a redirect that may change later. Browsers remember a permanent one.
+        #[arg(long, requires = "target")]
+        temporary: bool,
+        /// How you connect it: with records at your DNS, unless you say otherwise.
         #[arg(long, value_enum)]
         way: Option<DomainWay>,
     },
 
-    /// Remove a domain so it stops serving.
+    /// Remove a domain, or one address under it, so it stops serving.
     Remove {
-        /// The domain.
+        /// The domain or the address.
         host: String,
         /// The domain again, to confirm.
         #[arg(long, value_name = "HOST")]
@@ -255,11 +261,13 @@ pub enum DomainAction {
 /// Where a domain points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum DomainTarget {
-    /// An app or site.
+    /// A static site or a container server.
     App,
-    /// Your own cluster.
+    /// A virtual server, at the port in --port.
+    Server,
+    /// Your Kubernetes cluster.
     Cluster,
-    /// A permanent redirect to another address.
+    /// Another address. Visitors keep the path they asked for.
     Redirect,
 }
 
@@ -268,6 +276,7 @@ impl DomainTarget {
     pub fn word(self) -> &'static str {
         match self {
             DomainTarget::App => "app",
+            DomainTarget::Server => "server",
             DomainTarget::Cluster => "cluster",
             DomainTarget::Redirect => "redirect",
         }
@@ -278,7 +287,8 @@ impl DomainTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum DomainWay {
     /// Records you set at your DNS provider.
-    Record,
+    #[value(alias = "record")]
+    Records,
     /// Our nameservers run the whole domain.
     Nameservers,
 }
@@ -287,7 +297,7 @@ impl DomainWay {
     /// The word the tool takes.
     pub fn word(self) -> &'static str {
         match self {
-            DomainWay::Record => "record",
+            DomainWay::Records => "records",
             DomainWay::Nameservers => "nameservers",
         }
     }
